@@ -1,18 +1,13 @@
 """The `ovos-core` console script reads the same --disable-* flags as `python -m ovos_core`."""
-import importlib
 import sys
-import tomllib
 import unittest
-from pathlib import Path
+from importlib.metadata import entry_points
 from unittest.mock import MagicMock, patch
 
-PYPROJECT = Path(__file__).parents[2] / "pyproject.toml"
-
-
 def console_script_entry():
-    target = tomllib.loads(PYPROJECT.read_text())["project"]["scripts"]["ovos-core"]
-    module, func = target.split(":")
-    return getattr(importlib.import_module(module), func)
+    # The installed entry point, so the test follows what the command runs.
+    (entry,) = entry_points(group="console_scripts", name="ovos-core")
+    return entry.load()
 
 
 @patch('ovos_core.__main__.init_service_logger')
