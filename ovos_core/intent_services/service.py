@@ -997,7 +997,7 @@ class IntentService:
             reply = message.reply(match.match_type, data)
 
             # upload intent metrics if enabled
-            if self.config.get("open_data", {}).get("intent_urls"):
+            if Configuration().get("open_data", {}).get("intent_urls"):
                 create_daemon(self._upload_match_data, (match.utterance,
                                                         match.match_type,
                                                         lang,
@@ -1084,7 +1084,7 @@ class IntentService:
                 self.intent_dispatcher.dispatch(reply, skill_id, intent_name)
 
         else:  # upload intent metrics if enabled
-            if self.config.get("open_data", {}).get("intent_urls"):
+            if Configuration().get("open_data", {}).get("intent_urls"):
                 create_daemon(self._upload_match_data, (match.utterance,
                                                         "complete_intent_failure",
                                                         lang,
