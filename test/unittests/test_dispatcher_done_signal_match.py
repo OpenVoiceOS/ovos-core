@@ -6,7 +6,6 @@ workshop done-signal is forwarded from its own dispatch message, so its
 """
 import unittest
 
-import pytest
 from ovos_bus_client.handler import HandlerLifecycle
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import Session
@@ -18,10 +17,6 @@ from ovos_core.intent_services.dispatcher import IntentDispatcher
 COMPLETE = SpecMessage.INTENT_HANDLER_COMPLETE.value
 ERROR = SpecMessage.INTENT_HANDLER_ERROR.value
 SKILL = "count.skill"
-XFAIL_1054 = pytest.mark.xfail(
-    strict=True,
-    reason="#1054: a done-signal without intent_name closes the newest "
-           "dispatch of the skill")
 
 
 def _dispatch(intent_name, utterance_id):
@@ -49,7 +44,6 @@ class TestDoneSignalMatch(unittest.TestCase):
     def _open_intents(self):
         return [e.intent_name for e in self.disp._in_flight["s1"]]
 
-    @XFAIL_1054
     def test_complete_closes_own_dispatch(self):
         HandlerLifecycle(self.bus, self.count, skill_id=SKILL,
                          handler_info="mycroft.skill.handler").complete()
@@ -58,7 +52,6 @@ class TestDoneSignalMatch(unittest.TestCase):
                          [(COMPLETE, "count_to_n")])
         self.assertEqual(self._open_intents(), ["stop"])
 
-    @XFAIL_1054
     def test_error_closes_own_dispatch(self):
         HandlerLifecycle(self.bus, self.count, skill_id=SKILL,
                          handler_info="mycroft.skill.handler").error("boom")
