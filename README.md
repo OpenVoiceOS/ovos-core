@@ -49,7 +49,7 @@ INFO - Skills Manager is ready.
 | [docs/bus-events.md](docs/bus-events.md) | Each bus message that the service sends or handles |
 | [docs/testing.md](docs/testing.md) | How to run the unit and end-to-end tests |
 
-The [technical manual](https://openvoiceos.github.io/ovos-technical-manual) covers the full platform. Ask questions in the [OpenVoiceOS chat](https://matrix.to/#/!XFpdtmgyCoPDxOMPpH:matrix.org?via=matrix.org) or the [discussions](https://github.com/OpenVoiceOS/OpenVoiceOS/discussions). Help translate OVOS on the [translation portal](https://gitlocalize.com/users/OpenVoiceOS).
+The [technical manual](https://openvoiceos.github.io/ovos-technical-manual) covers the full platform. Ask questions in the [OpenVoiceOS chat](https://matrix.to/#/!XFpdtmgyCoPDxOMPpH:matrix.org?via=matrix.org). Help translate OVOS on the [translation portal](https://gitlocalize.com/users/OpenVoiceOS).
 
 ## Credits
 

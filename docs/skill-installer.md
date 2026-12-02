@@ -124,7 +124,7 @@ After a successful install, `ovos_plugin_manager` is reloaded via `importlib.rel
 Config is read from `mycroft.conf` via `ovos_config.config.Configuration` → [`ovos-config/docs/configuration.md`](https://github.com/OpenVoiceOS/ovos-config).
 
 ### Security note
-`validate_skill()` accepts only a `https://github.com/` URL. It reads the repository through the GitHub API, with a 3 s timeout. It refuses a repository that does not exist, that has no `pyproject.toml`, `setup.cfg` or `setup.py`, or whose packaging file names `MycroftSkill` or `CommonPlaySkill`. When GitHub does not answer, it accepts the URL.
+`validate_skill()` accepts only a `https://github.com/` URL. It reads the repository through the GitHub API, with a 3 s timeout. It refuses a repository that does not exist, or that has no `pyproject.toml`, `setup.cfg` or `setup.py`. It does not read the contents of these files. When GitHub does not answer, it accepts the URL.
 
 ### Full bus events list
 See [`bus-events.md`](bus-events.md) for the complete SkillsStore event reference.

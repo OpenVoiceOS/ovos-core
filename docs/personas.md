@@ -30,7 +30,7 @@ The `api_url` is a demo server with no uptime guarantee. Use the URL of your own
 
 ## Steps
 
-1. Install a solver plugin, for example `ovos-solver-openai-persona-plugin`. The solvers of a persona try to answer in sequence, until one gives a response. See the [solvers page](https://openvoiceos.github.io/ovos-technical-manual/solvers/) of the manual.
+1. Install a solver plugin, for example `ovos-solver-openai-persona-plugin`. The solvers of a persona try to answer in sequence, until one gives a response. See the [solvers page](https://openvoiceos.github.io/ovos-technical-manual/150-advanced_solvers/) of the manual.
 2. Write the persona file in `~/.config/ovos_persona/`, as in the example. A plugin can also supply persona files.
 3. Add the persona matchers to `intents.pipeline` in `mycroft.conf`. Put the high matcher after the high matchers of the skills, and the low matcher before the last fallback:
 
