@@ -34,7 +34,7 @@ ovos-intent-service
 
 | Command | Module |
 |---|---|
-| `ovos-core` | `ovos_core.__main__:cli` |
+| `ovos-core` | `ovos_core.__main__:main` |
 | `ovos-intent-service` | `ovos_core.intent_services.service:launch_standalone` |
 | `ovos-skill-installer` | `ovos_core.skill_installer:launch_standalone` |
 
