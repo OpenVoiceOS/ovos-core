@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a2) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a1...3.7.10a2)
+
+**Closed issues:**
+
+- validate\_skill docstring lists a MycroftSkill check that the code does not run [\#1052](https://github.com/OpenVoiceOS/ovos-core/issues/1052)
+
+**Merged pull requests:**
+
+- docs: correct flag, entry point and version-floor statements; fix validate\_skill docstring [\#1066](https://github.com/OpenVoiceOS/ovos-core/pull/1066) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.10a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a1) (2026-12-03)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.9a1...3.7.10a1)
@@ -341,17 +353,9 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.4.1a1...3.4.2a1)
 
-**Merged pull requests:**
-
-- fix: entry stamp replaces supplied utterance\_id; re-impose all deployment-owned policy fields [\#957](https://github.com/OpenVoiceOS/ovos-core/pull/957) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [3.4.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.4.1a1) (2026-09-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.4.0a2...3.4.1a1)
-
-**Merged pull requests:**
-
-- fix: registration consumers take skill\_id from the message context [\#956](https://github.com/OpenVoiceOS/ovos-core/pull/956) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.4.0a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.4.0a2) (2026-09-06)
 
