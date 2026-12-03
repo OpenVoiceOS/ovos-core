@@ -2358,6 +2358,39 @@ class TestUploadMatchData(unittest.TestCase):
         self.assertEqual(captured["core_version"], OVOS_VERSION_STR)
 
 
+    def test_top_level_open_data_gates_upload_on_match(self):
+        """The gate reads the top-level ``open_data`` block, the one the
+        uploader and the shipped mycroft.conf use."""
+        url = "http://localhost:1/intents"
+        cfg = {"open_data": {"intent_urls": [url]}}
+        svc = _make_service()  # svc.config has no open_data
+        svc.intent_dispatcher = MagicMock()
+        sess = Session("s")
+        match = _make_match(utterance="hello")
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": sess.serialize()})
+        sess.pipeline = ["plugin"]
+        with patch.object(svc, "get_pipeline",
+                          return_value=[("plugin", lambda u, l, m: match)]), \
+                patch("ovos_core.intent_services.service.Configuration",
+                      return_value=cfg), \
+                patch("ovos_core.intent_services.service.create_daemon",
+                      side_effect=lambda fn, args: fn(*args)), \
+                patch("ovos_core.intent_services.service.SessionManager.get",
+                      return_value=sess), \
+                patch("ovos_core.intent_services.service.SessionManager.sync"), \
+                patch("ovos_core.intent_services.service.get_message_lang",
+                      return_value="en-US"), \
+                patch("ovos_core.intent_services.service.get_valid_languages",
+                      return_value=["en-US"]), \
+                patch("ovos_core.intent_services.service.requests.post",
+                      return_value=MagicMock(status_code=200)) as post:
+            svc.handle_utterance(msg)
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[0], url)
+
+
 if __name__ == "__main__":
     unittest.main()
 
