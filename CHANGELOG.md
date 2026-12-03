@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a1) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a4...3.7.11a1)
+
+**Merged pull requests:**
+
+- fix: a fallback handler that raises plays the error sound [\#1049](https://github.com/OpenVoiceOS/ovos-core/pull/1049) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.10a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a4) (2026-12-03)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a3...3.7.10a4)
@@ -348,10 +356,6 @@
 ## [3.4.4a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.4.4a1) (2026-09-08)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.4.3a2...3.4.4a1)
-
-**Merged pull requests:**
-
-- fix: key manifest entries by the payload skill\_id [\#964](https://github.com/OpenVoiceOS/ovos-core/pull/964) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.4.3a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.4.3a2) (2026-09-07)
 
