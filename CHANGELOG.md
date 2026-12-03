@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.5a5](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a5) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a4...3.7.5a5)
+
+**Closed issues:**
+
+- StopService escalates to global\_stop when no skill answers the ping \(STOP-1 §4.1 step 5\) [\#1043](https://github.com/OpenVoiceOS/ovos-core/issues/1043)
+
+**Merged pull requests:**
+
+- test: start the stop only after the count skill speaks [\#1047](https://github.com/OpenVoiceOS/ovos-core/pull/1047) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.5a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a4) (2026-11-27)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a3...3.7.5a4)
@@ -346,17 +358,9 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.2.8a1...3.2.9a1)
 
-**Merged pull requests:**
-
-- fix: bring the stop pipeline in line with OVOS-STOP-1 and PIPELINE-1 §7.3 [\#932](https://github.com/OpenVoiceOS/ovos-core/pull/932) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [3.2.8a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.2.8a1) (2026-09-05)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.2.7a1...3.2.8a1)
-
-**Merged pull requests:**
-
-- fix: write/read session.converse\_handlers per OVOS-CONVERSE-1 [\#933](https://github.com/OpenVoiceOS/ovos-core/pull/933) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.2.7a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.2.7a1) (2026-09-05)
 
