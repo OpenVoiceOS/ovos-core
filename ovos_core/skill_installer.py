@@ -462,28 +462,22 @@ class SkillsStore:
     def validate_skill(url: str) -> bool:
         """Validate that a skill URL is an installable GitHub skill.
 
-        Performs lightweight GitHub API validation (no auth required for public
-        repos).  The checks are:
+        The checks are:
 
-        1. URL must start with ``https://github.com/``.
-        2. The repository must exist (HTTP 200 from the GitHub contents API).
-        3. The repo must contain ``pyproject.toml`` or ``setup.cfg`` or ``setup.py``
-           — a bare repo is rejected as it indicates a legacy skill.
-        4. ``pyproject.toml`` / ``setup.cfg`` must *not* reference ``MycroftSkill``
-           or ``CommonPlaySkill`` — those class names indicate an incompatible
-           legacy skill.
+        1. The URL starts with ``https://github.com/`` and has an owner and a repo.
+        2. The GitHub contents API (3 s timeout, no auth) does not answer 404.
+        3. The repo has a ``pyproject.toml``, ``setup.cfg`` or ``setup.py``.
 
-        The GitHub API call uses a 3-second timeout; if GitHub is unreachable
-        the method falls back to ``True`` so that a transient network error does
-        not block legitimate installs.
+        The check returns ``True`` when GitHub is unreachable or answers with an
+        error other than 404, so that a transient fault does not block an install.
+        The code does not read the contents of the files.
 
         Args:
             url (str): GitHub repository URL of the skill
                 (e.g. ``https://github.com/OpenVoiceOS/ovos-skill-hello-world``).
 
         Returns:
-            bool: True if the URL points to a valid, OVOS-compatible GitHub skill;
-                  False if the URL is invalid or the repo fails any check.
+            bool: False if a check fails, otherwise True.
         """
         if not url.startswith("https://github.com/"):
             return False

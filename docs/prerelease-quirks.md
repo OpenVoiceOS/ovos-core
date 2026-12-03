@@ -13,7 +13,7 @@ This page lists the behaviours of a `dev` alpha that differ from the last stable
 
 The stop pipeline sends a targeted stop on `<skill_id>:stop` and a global stop on `<pipeline_id>:global_stop`. Neither message activates a skill.
 
-A listener that waits for `mycroft.stop` or `<skill_id>.stop` still gets them. `_LegacyStopBridge` in `ovos_core/intent_services/stop_service_legacy.py` sends them again on those topics. Move a listener to the spec topics: the bridge is a compatibility layer.
+A listener that waits for `mycroft.stop` or `<skill_id>.stop` still gets them. `_LegacyStopBridge` in `ovos_core/intent_services/stop_service_legacy.py` sends them again on those topics when the stop handler starts. Move a listener to the spec topics: the bridge is a compatibility layer.
 
 ## Pipeline
 
@@ -27,7 +27,7 @@ A listener that waits for `mycroft.stop` or `<skill_id>.stop` still gets them. `
 
 ## Sessions
 
-- `ovos-core` does not handle `ovos.session.sync`. `ovos-bus-client` (`>=2.11.13a1`) folds that message for the default session.
+- `ovos-core` does not handle `ovos.session.sync`. `ovos-bus-client` folds that message for the default session. The `dependencies` list in `pyproject.toml` sets the minimum version.
 - When an utterance arrives, a field that its session omits keeps the stored value. A field that is present replaces the stored value. Intent context that a device declares on one utterance stays for the next one.
 
 ## Skills
