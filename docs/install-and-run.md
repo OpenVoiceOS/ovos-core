@@ -39,13 +39,13 @@ INFO - Skills Manager is ready.
 
 | Command | Module | Starts |
 | :--- | :--- | :--- |
-| `ovos-core` | `ovos_core.__main__:main` | Skill manager, intent service, skill installer, event scheduler |
+| `ovos-core` | `ovos_core.__main__:cli` | Skill manager, intent service, skill installer, event scheduler |
 | `ovos-intent-service` | `ovos_core.intent_services.service:launch_standalone` | The intent service only, with no skills |
 | `ovos-skill-installer` | `ovos_core.skill_installer:launch_standalone` | The skill installer only |
 
 ### Flags of `ovos-core`
 
-Each part runs by default. A flag stops one part. The flags work only when you start the service with `python -m ovos_core`. The `ovos-core` command ignores them: [#1045](https://github.com/OpenVoiceOS/ovos-core/issues/1045).
+Each part runs by default. A flag stops one part.
 
 | Flag | Stops |
 | :--- | :--- |
