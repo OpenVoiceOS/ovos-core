@@ -1,24 +1,27 @@
 # Changelog
 
-## [3.7.7a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.7a1) (2026-12-03)
+## [3.7.8a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.8a1) (2026-12-03)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a1...3.7.7a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a2...3.7.8a1)
 
 **Closed issues:**
 
 - A done-signal without intent\_name closes the newest dispatch of the skill [\#1054](https://github.com/OpenVoiceOS/ovos-core/issues/1054)
 - intent open-data upload is gated on intents.open\_data but reads top-level open\_data [\#1048](https://github.com/OpenVoiceOS/ovos-core/issues/1048)
+
+## [3.7.6a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.6a2) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a1...3.7.6a2)
+
+**Closed issues:**
+
 - ovos-core command ignores the --disable-\* flags [\#1045](https://github.com/OpenVoiceOS/ovos-core/issues/1045)
 
 **Merged pull requests:**
 
-- fix: match a done-signal without intent\_name by utterance\_id [\#1055](https://github.com/OpenVoiceOS/ovos-core/pull/1055) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - fix: ovos-core console script reads the --disable-\* flags [\#1051](https://github.com/OpenVoiceOS/ovos-core/pull/1051) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- fix: gate intent open-data upload on the top-level open\_data config [\#1050](https://github.com/OpenVoiceOS/ovos-core/pull/1050) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - docs: README, docs index, navigation and agent hints [\#1046](https://github.com/OpenVoiceOS/ovos-core/pull/1046) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - test: pin the STOP-1 §4.1 step 5 recency fallback with a real ping [\#1044](https://github.com/OpenVoiceOS/ovos-core/pull/1044) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- refactor: move updated\_session adoption and skill activation out of \_dispatch\_match [\#1042](https://github.com/OpenVoiceOS/ovos-core/pull/1042) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- refactor: move match rejection and single-flight cleanup out of handle\_utterance [\#1040](https://github.com/OpenVoiceOS/ovos-core/pull/1040) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.6a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.6a1) (2026-12-03)
 
@@ -329,10 +332,6 @@
 ## [3.3.2a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.3.2a1) (2026-09-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.3.1a1...3.3.2a1)
-
-**Merged pull requests:**
-
-- fix: drop empty typed-slot types with unregistered ones \(INTENT-1 §5.6\) [\#948](https://github.com/OpenVoiceOS/ovos-core/pull/948) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.3.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.3.1a1) (2026-09-06)
 
