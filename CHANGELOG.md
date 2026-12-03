@@ -1,13 +1,24 @@
 # Changelog
 
-## [3.7.8a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.8a3) (2026-12-03)
+## [3.7.9a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.9a1) (2026-12-03)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a2...3.7.8a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a3...3.7.9a1)
+
+**Closed issues:**
+
+- intent open-data upload is gated on intents.open\_data but reads top-level open\_data [\#1048](https://github.com/OpenVoiceOS/ovos-core/issues/1048)
+
+## [3.7.6a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.6a3) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a2...3.7.6a3)
 
 **Closed issues:**
 
 - A done-signal without intent\_name closes the newest dispatch of the skill [\#1054](https://github.com/OpenVoiceOS/ovos-core/issues/1054)
-- intent open-data upload is gated on intents.open\_data but reads top-level open\_data [\#1048](https://github.com/OpenVoiceOS/ovos-core/issues/1048)
+
+**Merged pull requests:**
+
+- fix: match a done-signal without intent\_name by utterance\_id [\#1055](https://github.com/OpenVoiceOS/ovos-core/pull/1055) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.6a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.6a2) (2026-12-03)
 
@@ -423,15 +434,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
-
-## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
 
 ## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+
+## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
