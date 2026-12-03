@@ -28,9 +28,9 @@ from ovos_bus_client.message import Message
 from ovos_config import Configuration
 from ovos_config import LocalConf, DEFAULT_CONFIG
 from ovos_bus_client.session import SessionManager
+from ovos_core import skill_upgrades
 from ovos_core.skill_manager import (SkillManager, PLUGIN_SKILL_RETRY_BASE_SECONDS,
-                                     PROTECTED_RUNTIME_MODULES,
-                                      PLUGIN_SKILL_RETRY_MAX_SECONDS)
+                                                                           PLUGIN_SKILL_RETRY_MAX_SECONDS)
 from ovos_workshop.skill_launcher import SkillLoader
 
 # the retired pre-spec push; OVOS-SESSION-2 §2.7 defines no topic on
@@ -712,7 +712,7 @@ class TestSkillManager(TestCase):
         "what is installed". Only together do they say whether an empty discovery result
         is a removal or a hiccup, so a test that stubs one states the other too.
         """
-        return patch.object(self.skill_manager, '_declared_skill_plugins',
+        return patch('ovos_core.skill_upgrades.declared_skill_plugins',
                             return_value=set(names))
 
     def _tracked_loader(self, skill_id):
@@ -1092,7 +1092,7 @@ class TestSkillManager(TestCase):
         loader = self._tracked_loader('test.kept.skill')
 
         with patch(self.mock_package + 'find_skill_plugins', return_value={}), \
-                patch.object(self.skill_manager, '_declared_skill_plugins', return_value=None):
+                patch('ovos_core.skill_upgrades.declared_skill_plugins', return_value=None):
             removed = self.skill_manager._unload_undiscoverable_plugin_skills()
 
         self.assertEqual([], removed)
@@ -1469,15 +1469,13 @@ class TestUpgradedPluginSkillReload(TestCase):
 
     def test_an_unchanged_version_is_left_alone(self):
         self._track("demo.skill", "1.0.0")
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "1.0.0"})):
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "1.0.0"}):
             self.assertEqual(self.manager._reload_upgraded_plugin_skills(), [])
 
     def test_an_upgraded_skill_is_unloaded_and_loaded_again(self):
         self._track("demo.skill", "1.0.0")
         plug = Mock()
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "2.0.0"})), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "2.0.0"}), \
              patch("ovos_core.skill_manager.find_skill_plugins",
                    return_value={"demo.skill": plug}), \
              patch.object(self.manager, "_unload_plugin_skill",
@@ -1505,8 +1503,7 @@ class TestUpgradedPluginSkillReload(TestCase):
 
     def test_a_skill_that_stopped_being_discoverable_is_left_unloaded(self):
         self._track("demo.skill", "1.0.0")
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "2.0.0"})), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "2.0.0"}), \
              patch("ovos_core.skill_manager.find_skill_plugins", return_value={}), \
              patch.object(self.manager, "_unload_plugin_skill",
                           side_effect=lambda sid: self.manager.plugin_skills.pop(sid, None)), \
@@ -1518,7 +1515,7 @@ class TestUpgradedPluginSkillReload(TestCase):
 
     def test_unreadable_metadata_reloads_nothing(self):
         self._track("demo.skill", "1.0.0")
-        with patch.object(SkillManager, "_declared_skill_versions", staticmethod(dict)), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", dict), \
              patch.object(self.manager, "_load_plugin_skill") as load:
             self.assertEqual(self.manager._reload_upgraded_plugin_skills(), [])
         load.assert_not_called()
@@ -1567,8 +1564,7 @@ class TestUpgradedPluginSkillReload(TestCase):
         failed. Left alone the skill is tracked - so every scan skips it -
         with no version for the upgrade check to match on either."""
         self._track("demo.skill", "1.0.0")
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "2.0.0"})), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "2.0.0"}), \
              patch("ovos_core.skill_manager.find_skill_plugins",
                    return_value={"demo.skill": Mock()}), \
              patch.object(self.manager, "_unload_plugin_skill",
@@ -1585,8 +1581,7 @@ class TestUpgradedPluginSkillReload(TestCase):
         """An upgrade that lands during a load must not be recorded against
         the code that was loaded, or the check compares it with itself."""
         recorded = {}
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "1.0.0"})), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "1.0.0"}), \
              patch.object(self.manager, "_get_plugin_skill_loader") as get_loader, \
              patch.object(self.manager, "_record_plugin_skill_version",
                           side_effect=lambda sid, ver=None: recorded.update({sid: ver})):
@@ -1601,8 +1596,7 @@ class TestUpgradedPluginSkillReload(TestCase):
         and when this attempt's load failed. Detaching on the first would
         throw away a loader a concurrent scan owns and had already loaded."""
         self._track("demo.skill", "1.0.0")
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "2.0.0"})), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "2.0.0"}), \
              patch.object(self.manager, "_reserve_plugin_skill_load", return_value=False) as reserve, \
              patch("ovos_core.skill_manager.find_skill_plugins") as discover, \
              patch.object(self.manager, "_load_plugin_skill") as load, \
@@ -1618,8 +1612,7 @@ class TestUpgradedPluginSkillReload(TestCase):
 
     def test_the_reservation_is_released_when_the_package_vanished(self):
         self._track("demo.skill", "1.0.0")
-        with patch.object(SkillManager, "_declared_skill_versions",
-                          staticmethod(lambda: {"demo.skill": "2.0.0"})), \
+        with patch("ovos_core.skill_upgrades.declared_skill_versions", lambda: {"demo.skill": "2.0.0"}), \
              patch("ovos_core.skill_manager.find_skill_plugins", return_value={}), \
              patch.object(self.manager, "_unload_plugin_skill",
                           side_effect=lambda sid: self.manager.plugin_skills.pop(sid, None)), \
@@ -1674,9 +1667,9 @@ class TestUpgradedDependencyForget(TestCase):
             The two patches to enter, in that order.
         """
         manager = self.manager
-        manager._distribution_versions = dict(before)
-        return patch.object(manager, "_installed_distributions", return_value=dict(after)), \
-            patch.object(manager, "_modules_of",
+        manager._upgrades._distribution_versions = dict(before)
+        return patch("ovos_core.skill_upgrades.installed_distributions", return_value=dict(after)), \
+            patch.object(manager._upgrades, "modules_of",
                          side_effect=lambda names: {n: set(modules.get(n, ())) for n in names})
 
     def test_the_baseline_is_taken_on_the_path_startup_really_uses(self):
@@ -1688,13 +1681,13 @@ class TestUpgradedDependencyForget(TestCase):
         state as the baseline and forgot nothing, for the life of the process.
         """
         manager = self.manager
-        self.assertIsNone(manager._distribution_versions)
-        with patch.object(manager, "_installed_distributions",
+        self.assertIsNone(manager._upgrades._distribution_versions)
+        with patch("ovos_core.skill_upgrades.installed_distributions",
                           return_value={"thalovant-skillkit": "0.16.0"}) as scan, \
                 patch("ovos_core.skill_manager.find_skill_plugins", return_value={}):
             manager._load_untracked_plugin_skills(network=True, internet=True)
         scan.assert_called_once()
-        self.assertEqual({"thalovant-skillkit": "0.16.0"}, manager._distribution_versions)
+        self.assertEqual({"thalovant-skillkit": "0.16.0"}, manager._upgrades._distribution_versions)
 
     def test_a_name_is_keyed_the_way_the_installer_keys_it(self):
         """PEP 503, the same canonical form `skill_installer` already uses.
@@ -1709,9 +1702,9 @@ class TestUpgradedDependencyForget(TestCase):
             SimpleNamespace(metadata={"Name": "Zope.Interface"}, version="5.0"),
             SimpleNamespace(metadata={"Name": "ovos__utils"}, version="0.1"),
         ]
-        with patch("ovos_core.skill_manager.distributions", return_value=spellings):
+        with patch("ovos_core.skill_upgrades.distributions", return_value=spellings):
             self.assertEqual({"zope-interface": "5.0", "ovos-utils": "0.1"},
-                             manager._installed_distributions())
+                             skill_upgrades.installed_distributions())
 
     def test_a_shadowed_second_copy_never_becomes_the_version(self):
         """One name, installed twice, on the layout a hosted runtime uses.
@@ -1731,9 +1724,9 @@ class TestUpgradedDependencyForget(TestCase):
             SimpleNamespace(metadata={"Name": "thalovant-skillkit"}, version="0.18.0"),
             SimpleNamespace(metadata={"Name": "thalovant-skillkit"}, version="0.2.0"),
         ]
-        with patch("ovos_core.skill_manager.distributions", return_value=copies):
+        with patch("ovos_core.skill_upgrades.distributions", return_value=copies):
             self.assertEqual({"thalovant-skillkit": "0.18.0"},
-                             manager._installed_distributions())
+                             skill_upgrades.installed_distributions())
 
     def test_a_scan_that_raises_reports_no_answer_at_all(self):
         """The scan says None when it failed, and {} when nothing is there.
@@ -1743,11 +1736,11 @@ class TestUpgradedDependencyForget(TestCase):
         the post-upgrade versions and drops nothing.
         """
         manager = self.manager
-        with patch("ovos_core.skill_manager.distributions", return_value=[]):
-            self.assertEqual({}, manager._installed_distributions())
-        with patch("ovos_core.skill_manager.distributions",
+        with patch("ovos_core.skill_upgrades.distributions", return_value=[]):
+            self.assertEqual({}, skill_upgrades.installed_distributions())
+        with patch("ovos_core.skill_upgrades.distributions",
                    side_effect=OSError("metadata unreadable")):
-            self.assertIsNone(manager._installed_distributions())
+            self.assertIsNone(skill_upgrades.installed_distributions())
 
     def test_a_failed_scan_does_not_become_the_baseline(self):
         """A scan that raised must not be read as "nothing is installed".
@@ -1757,10 +1750,10 @@ class TestUpgradedDependencyForget(TestCase):
         without a single module being dropped.
         """
         manager = self.manager
-        manager._distribution_versions = {"thalovant-skillkit": "0.16.0"}
-        with patch.object(manager, "_installed_distributions", return_value=None):
-            self.assertEqual([], manager._forget_upgraded_dependencies())
-        self.assertEqual({"thalovant-skillkit": "0.16.0"}, manager._distribution_versions)
+        manager._upgrades._distribution_versions = {"thalovant-skillkit": "0.16.0"}
+        with patch("ovos_core.skill_upgrades.installed_distributions", return_value=None):
+            self.assertEqual([], manager._upgrades.forget_upgraded_dependencies())
+        self.assertEqual({"thalovant-skillkit": "0.16.0"}, manager._upgrades._distribution_versions)
 
     def test_an_unreadable_upgrade_is_retried_at_the_next_install(self):
         """A version is only written down once its modules have been dropped.
@@ -1773,9 +1766,9 @@ class TestUpgradedDependencyForget(TestCase):
             {"thalovant-skillkit": "0.16.0"}, {"thalovant-skillkit": "0.18.0"}, {},
         )
         manager = self.manager
-        with installed, patch.object(manager, "_modules_of", return_value={}):
-            self.assertEqual([], manager._forget_upgraded_dependencies())
-        self.assertEqual({"thalovant-skillkit": "0.16.0"}, manager._distribution_versions)
+        with installed, patch.object(manager._upgrades, "modules_of", return_value={}):
+            self.assertEqual([], manager._upgrades.forget_upgraded_dependencies())
+        self.assertEqual({"thalovant-skillkit": "0.16.0"}, manager._upgrades._distribution_versions)
 
     def test_an_upgraded_dependency_is_forgotten(self):
         """The library a skill upgrade pulled in leaves `sys.modules` with it."""
@@ -1790,7 +1783,7 @@ class TestUpgradedDependencyForget(TestCase):
             {"thalovant_skillkit": stale, "thalovant_skillkit.skill": stale},
             clear=False,
         ):
-            forgotten = self.manager._forget_upgraded_dependencies()
+            forgotten = self.manager._upgrades.forget_upgraded_dependencies()
             self.assertEqual(forgotten, ["thalovant-skillkit"])
             self.assertNotIn("thalovant_skillkit", sys.modules)
             self.assertNotIn("thalovant_skillkit.skill", sys.modules)
@@ -1806,7 +1799,7 @@ class TestUpgradedDependencyForget(TestCase):
         with installed, module_map, patch.dict(
             sys.modules, {"thalovant_skillkit": sentinel}, clear=False
         ):
-            self.assertEqual(self.manager._forget_upgraded_dependencies(), [])
+            self.assertEqual(self.manager._upgrades.forget_upgraded_dependencies(), [])
             self.assertIs(sys.modules["thalovant_skillkit"], sentinel)
 
     def test_the_runtimes_own_machinery_is_never_forgotten(self):
@@ -1822,7 +1815,7 @@ class TestUpgradedDependencyForget(TestCase):
         with installed, module_map, patch.dict(
             sys.modules, {"ovos_workshop": sentinel}, clear=False
         ):
-            self.assertEqual(self.manager._forget_upgraded_dependencies(), [])
+            self.assertEqual(self.manager._upgrades.forget_upgraded_dependencies(), [])
             self.assertIs(sys.modules["ovos_workshop"], sentinel)
 
     def test_a_shared_namespace_sibling_is_not_forgotten(self):
@@ -1840,10 +1833,10 @@ class TestUpgradedDependencyForget(TestCase):
             {"dist-a": {"shared"}},
         )
         # dist-a ships shared/ and shared/plugin_a; dist-b ships shared/plugin_b.
-        self.manager._distribution_owned = {
+        self.manager._upgrades._distribution_owned = {
             "dist-a": {"shared", "shared.plugin_a"},
         }
-        self.manager._distribution_files = {
+        self.manager._upgrades._distribution_files = {
             "dist-a": {"/site/shared/__init__.py", "/site/shared/plugin_a.py"},
         }
         parent = Mock(__file__="/site/shared/__init__.py")
@@ -1855,7 +1848,7 @@ class TestUpgradedDependencyForget(TestCase):
             clear=False,
         ):
             self.assertEqual(
-                self.manager._forget_upgraded_dependencies(), ["dist-a"])
+                self.manager._upgrades.forget_upgraded_dependencies(), ["dist-a"])
             self.assertNotIn("shared.plugin_a", sys.modules)
             self.assertIs(sys.modules.get("shared.plugin_b"), theirs,
                           "another distribution's module was forgotten")
@@ -1874,10 +1867,10 @@ class TestUpgradedDependencyForget(TestCase):
         installed, module_map = self._manager_seeing(
             {"dist-a": "1.0"}, {"dist-a": "2.0"}, {"dist-a": {"shared"}},
         )
-        self.manager._distribution_owned = {
+        self.manager._upgrades._distribution_owned = {
             "dist-a": {"shared.plugins", "shared.plugins.a"},
         }
-        self.manager._distribution_files = {
+        self.manager._upgrades._distribution_files = {
             "dist-a": {"/site/shared/plugins/__init__.py",
                        "/site/shared/plugins/a.py"},
         }
@@ -1891,7 +1884,7 @@ class TestUpgradedDependencyForget(TestCase):
             clear=False,
         ):
             self.assertEqual(
-                self.manager._forget_upgraded_dependencies(), ["dist-a"])
+                self.manager._upgrades.forget_upgraded_dependencies(), ["dist-a"])
             self.assertNotIn("shared.plugins.a", sys.modules)
             self.assertIs(sys.modules.get("shared.plugins.b"), theirs,
                           "another distribution's module was forgotten")
@@ -1903,8 +1896,8 @@ class TestUpgradedDependencyForget(TestCase):
         installed, module_map = self._manager_seeing(
             {"dist-a": "1.0"}, {"dist-a": "2.0"}, {"dist-a": {"pkg"}},
         )
-        self.manager._distribution_owned = {"dist-a": {"pkg", "pkg.core"}}
-        self.manager._distribution_files = {
+        self.manager._upgrades._distribution_owned = {"dist-a": {"pkg", "pkg.core"}}
+        self.manager._upgrades._distribution_files = {
             "dist-a": {"/site/pkg/__init__.py", "/site/pkg/core.py"},
         }
         with installed, module_map, patch.dict(
@@ -1915,7 +1908,7 @@ class TestUpgradedDependencyForget(TestCase):
             clear=False,
         ):
             self.assertEqual(
-                self.manager._forget_upgraded_dependencies(), ["dist-a"])
+                self.manager._upgrades.forget_upgraded_dependencies(), ["dist-a"])
             for name in ("pkg", "pkg.core", "pkg.generated"):
                 self.assertNotIn(name, sys.modules)
 
@@ -1935,7 +1928,7 @@ class TestUpgradedDependencyForget(TestCase):
                    side_effect=discover), \
                 patch.dict(sys.modules, {}, clear=False):
             manager = SkillManager(Mock())
-            self.assertNotIn("imported_by_a_skill", manager._protected_modules)
+            self.assertNotIn("imported_by_a_skill", manager._upgrades._protected_modules)
 
     def test_a_live_runtime_package_beyond_the_named_six_is_protected(self):
         """The floor is not the whole runtime.
@@ -1946,7 +1939,7 @@ class TestUpgradedDependencyForget(TestCase):
         from them. Forgetting one and re-importing it leaves
         ``isinstance(running_thing, new_module.Thing)`` False.
         """
-        self.assertNotIn("padacioso", PROTECTED_RUNTIME_MODULES,
+        self.assertNotIn("padacioso", skill_upgrades.PROTECTED_RUNTIME_MODULES,
                          "the floor was widened; this test is about the rest")
         installed, module_map = self._manager_seeing(
             {"padacioso": "1.0"},
@@ -1957,7 +1950,7 @@ class TestUpgradedDependencyForget(TestCase):
         with installed, module_map, patch.dict(
             sys.modules, {"padacioso": sentinel}, clear=False
         ):
-            self.assertEqual(self.manager._forget_upgraded_dependencies(), [])
+            self.assertEqual(self.manager._upgrades.forget_upgraded_dependencies(), [])
             self.assertIs(sys.modules["padacioso"], sentinel)
 
     def test_a_package_imported_only_by_a_skill_is_still_forgettable(self):
@@ -1974,7 +1967,7 @@ class TestUpgradedDependencyForget(TestCase):
             sys.modules, {"late_skill_lib": stale}, clear=False
         ):
             self.assertEqual(
-                self.manager._forget_upgraded_dependencies(), ["late-skill-lib"])
+                self.manager._upgrades.forget_upgraded_dependencies(), ["late-skill-lib"])
             self.assertNotIn("late_skill_lib", sys.modules)
 
     def test_a_newly_installed_distribution_is_not_an_upgrade(self):
@@ -1985,14 +1978,14 @@ class TestUpgradedDependencyForget(TestCase):
             {"thalovant-skill-news": {"thalovant_skill_news"}},
         )
         with installed, module_map:
-            self.assertEqual(self.manager._forget_upgraded_dependencies(), [])
+            self.assertEqual(self.manager._upgrades.forget_upgraded_dependencies(), [])
 
     def test_dependencies_are_forgotten_before_any_skill_reloads(self):
         """Order is the whole fix. A skill rebuilt while an upgraded library
         is still cached is built against the old one."""
         order = []
         manager = SkillManager(Mock())
-        with patch.object(manager, "_forget_upgraded_dependencies",
+        with patch.object(manager._upgrades, "forget_upgraded_dependencies",
                           side_effect=lambda: order.append("forget") or []), \
              patch.object(manager, "_reload_upgraded_plugin_skills",
                           side_effect=lambda: order.append("reload") or []), \

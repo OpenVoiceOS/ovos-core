@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from ovos_utils.fakebus import FakeBus
 from ovos_utils.process_utils import ProcessState
 
+from ovos_core import skill_upgrades
 from ovos_core.skill_manager import SkillManager
 
 
@@ -26,7 +27,8 @@ def _manager():
     manager._stop_event = Event()
     manager.config = {"skills": {}}
     manager.intents = None
-    manager._distribution_versions = {}
+    manager._upgrades = skill_upgrades.UpgradeTracker()
+    manager._upgrades._distribution_versions = {}
     return manager
 
 
@@ -42,7 +44,7 @@ class TestNoGuiProbeBeforeLoading(TestCase):
 class TestVersionsReadOncePerPass(TestCase):
     def test_one_metadata_scan_for_many_skills(self):
         manager = _manager()
-        manager._distribution_versions = {}
+        manager._upgrades._distribution_versions = {}
         manager._network_event = Event()
         manager._connected_event = Event()
         manager._logged_skill_warnings = set()
@@ -58,7 +60,7 @@ class TestVersionsReadOncePerPass(TestCase):
         scan = Mock(return_value={"skill-1": "1.0"})
         with patch("ovos_core.skill_manager.find_skill_plugins", return_value=plugins), \
                 patch.object(SkillManager, "blacklist", []), \
-                patch.object(SkillManager, "_declared_skill_versions", staticmethod(scan)):
+                patch("ovos_core.skill_upgrades.declared_skill_versions", scan):
             loaded = manager._load_untracked_plugin_skills(network=True, internet=True)
         self.assertEqual(len(loaded), 5)
         self.assertEqual(scan.call_count, 1)
@@ -93,7 +95,7 @@ class TestVersionsReadOncePerPass(TestCase):
         scan = Mock(return_value={"skill-1": "1.0"})
         with patch("ovos_core.skill_manager.find_skill_plugins", return_value=plugins), \
                 patch.object(SkillManager, "blacklist", []), \
-                patch.object(SkillManager, "_declared_skill_versions", staticmethod(scan)):
+                patch("ovos_core.skill_upgrades.declared_skill_versions", scan):
             loaded = manager._load_untracked_plugin_skills(network=True, internet=True)
         self.assertEqual(len(loaded), 5)
         self.assertEqual(scan.call_count, 1)
