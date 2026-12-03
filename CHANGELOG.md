@@ -334,10 +334,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.2.9a3...3.2.10a1)
 
-**Merged pull requests:**
-
-- fix: retire ovos-core's own ovos.session.sync merge \(OVOS-SESSION-2 §2.7/§7\) [\#935](https://github.com/OpenVoiceOS/ovos-core/pull/935) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [3.2.9a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.2.9a3) (2026-09-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.2.9a2...3.2.9a3)
