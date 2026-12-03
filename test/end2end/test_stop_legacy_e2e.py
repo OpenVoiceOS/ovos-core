@@ -14,7 +14,9 @@ these tests fail — the legacy topics are gone — which is the intended signal
 that the compatibility unit was dropped.
 """
 import threading
+import time
 from unittest import TestCase
+from unittest.mock import patch
 
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import Session
@@ -154,9 +156,59 @@ class TestLegacyTargetedStop(TestCase):
     def setUp(self):
         LOG.set_level("DEBUG")
         self.skill_id = "ovos-skill-count.openvoiceos"
+        # Slow every number so the stop lands while the count handler runs.
+        import ovos_skill_count
+        read_number = ovos_skill_count.CountSkill._read_number
+
+        def slow_read_number(*args, **kwargs):
+            time.sleep(0.5)
+            return read_number(*args, **kwargs)
+
+        patcher = patch.object(ovos_skill_count.CountSkill, "_read_number",
+                               staticmethod(slow_read_number))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         LOG.set_level("CRITICAL")
+
+    def test_stop_and_count_both_terminate_without_timeout(self):
+        """Each utterance gets its own terminal: the stop's legacy done-signal
+        must not leave its dispatch in flight to take the count handler's."""
+        minicroft = get_minicroft([self.skill_id], modernize=False, emit_legacy=False)
+        terminals = []
+        handled = threading.Semaphore(0)
+        minicroft.bus.on("ovos.intent.handler.complete",
+                         lambda m: terminals.append(("complete", m.data["intent_name"])))
+        minicroft.bus.on("ovos.intent.handler.error",
+                         lambda m: terminals.append(("error", m.data["intent_name"])))
+        minicroft.bus.on(SpecMessage.UTTERANCE_HANDLED.value, lambda m: handled.release())
+        try:
+            session = Session("123")
+            session.lang = "en-US"
+            session.pipeline = ["ovos-stop-pipeline-plugin-high",
+                                "ovos-padatious-pipeline-plugin-high"]
+
+            def make_it_count():
+                minicroft.bus.emit(Message(
+                    SPEC_UTTERANCE,
+                    {"utterances": ["count to infinity"], "lang": session.lang},
+                    {"session": session.serialize(), "source": "A", "destination": "B"}))
+
+            create_daemon(make_it_count)
+            live = _wait_for_active_skill(minicroft.bus, session.session_id, self.skill_id)
+            minicroft.bus.emit(Message(
+                SPEC_UTTERANCE, {"utterances": ["stop"], "lang": live.lang},
+                {"session": live.serialize(), "source": "A", "destination": "B"}))
+
+            # Well under the 10 s handler timeout that would otherwise close the count dispatch.
+            for _ in range(2):
+                self.assertTrue(handled.acquire(timeout=6),
+                                f"missing ovos.utterance.handled, terminals so far: {terminals}")
+            self.assertCountEqual(
+                [("complete", "stop"), ("complete", "count_to_n")], terminals)
+        finally:
+            minicroft.stop()
 
     def test_targeted_stop_running_skill(self):
         minicroft = get_minicroft([self.skill_id], modernize=False, emit_legacy=False)

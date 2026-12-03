@@ -762,6 +762,7 @@ def _make_bridge(legacy_topics_already_bridged: bool = False) -> _LegacyStopBrid
     bridge.service = service
     bridge.bus = FakeBus()
     bridge._warned = False
+    bridge._pending = {}
     bridge._legacy_topics_already_bridged = legacy_topics_already_bridged
     return bridge
 
@@ -796,7 +797,9 @@ class TestLegacyStopBridge(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id}))
+             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id},
+            {"utterance_id": "u1"}))
+        bridge._on_handler_start(Message("ovos.intent.handler.start", {}, {"utterance_id": "u1"}))
         types = [m.msg_type for m in emitted]
         self.assertIn("stop.openvoiceos.activate", types)
         self.assertIn("stop:global", types)
@@ -808,7 +811,9 @@ class TestLegacyStopBridge(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": "my_skill:stop", "skill_id": "my_skill"}))
+             "intent_name": "my_skill:stop", "skill_id": "my_skill"},
+            {"utterance_id": "u1"}))
+        bridge._on_handler_start(Message("ovos.intent.handler.start", {}, {"utterance_id": "u1"}))
         stop_skill = [m for m in emitted if m.msg_type == "stop:skill"]
         self.assertEqual(len(stop_skill), 1)
         self.assertEqual(stop_skill[0].data["skill_id"], "my_skill")
@@ -902,7 +907,10 @@ class TestLegacyBridgeSingleDelivery(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id}))
+             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id},
+            {"utterance_id": "u1"}))
+        self.assertEqual(calls, [])
+        bridge._on_handler_start(Message("ovos.intent.handler.start", {}, {"utterance_id": "u1"}))
         self.assertEqual(calls, ["mycroft.stop"])
 
 
