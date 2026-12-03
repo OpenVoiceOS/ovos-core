@@ -1,8 +1,8 @@
 # Changelog
 
-## [3.7.8a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.8a2) (2026-12-03)
+## [3.7.8a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.8a3) (2026-12-03)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a2...3.7.8a2)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.6a2...3.7.8a3)
 
 **Closed issues:**
 
