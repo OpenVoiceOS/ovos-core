@@ -42,11 +42,8 @@ from ovos_workshop.skills.api import SkillApi
 from ovos_plugin_manager.skills import find_skill_plugins
 from ovos_plugin_manager.utils import DEPRECATED_ENTRYPOINTS, PluginTypes
 
-# Backoff schedule for retrying a plugin skill whose load raised before a
-# `PluginSkillLoader` instance existed (eg. an error in the skill's own
-# `__init__`). Without a backoff such a skill is indistinguishable from
-# "never attempted" on the next scan and gets fully re-instantiated - and its
-# intents re-registered - on every 30s scan, forever.
+# Retry backoff for a plugin skill whose load raised before a
+# `PluginSkillLoader` existed; such a skill looks "never attempted" to a scan.
 PLUGIN_SKILL_RETRY_BASE_SECONDS = 30
 PLUGIN_SKILL_RETRY_MAX_SECONDS = 15 * 60
 
@@ -71,11 +68,9 @@ def on_stopping() -> None:
     LOG.info('Skills Manager is shutting down...')
 
 
-#: Modules the runtime is itself built from. A changed distribution that
-#: installs one of these is NOT forgotten: re-importing it under a live
-#: process leaves every running skill an instance of a class its own module
-#: no longer defines, which trades a dead skill for a corrupt one. A change
-#: here legitimately needs the process to restart.
+#: Modules the runtime is built from. A changed distribution that installs one
+#: of these is NOT forgotten: re-importing it leaves running skills instances
+#: of a class their module no longer defines. Such a change needs a restart.
 PROTECTED_RUNTIME_MODULES = frozenset({
     "ovos_core",
     "ovos_bus_client",
@@ -87,26 +82,20 @@ PROTECTED_RUNTIME_MODULES = frozenset({
 
 
 def _live_runtime_modules() -> FrozenSet[str]:
-    """Top-level packages this process has already imported, plus the floor.
+    """Top-level packages already imported, plus `PROTECTED_RUNTIME_MODULES`.
 
-    The named six are the ones that are always the runtime. They are not all
-    of it: importing ``ovos_core.skill_manager`` alone pulls in nine more --
-    ``padacioso``, ``quebra_frases``, ``ovos_spec_tools``, ``langcodes``,
-    ``combo_lock``, ``ovos_number_parser``, ``ovos_yes_no``,
-    ``ovos_option_matcher_fuzzy``, ``ovos_gui_api_client`` -- and a live
-    manager holds live objects from them. Forgetting one and re-importing it
-    leaves ``isinstance(running_thing, new_module.Thing)`` False, which is the
-    corrupt-skill outcome the floor exists to prevent, so anything already
-    imported when the manager starts is protected too.
+    Importing this module pulls in more runtime packages than the named six
+    (``padacioso``, ``langcodes``, ``combo_lock``...) and a live manager holds
+    objects from them, so everything imported at start is protected too.
 
-    A snapshot, not a live read: a module a SKILL imports after start is not
-    the runtime and stays evictable, which is the whole point of the feature.
+    A snapshot: a module a skill imports after start stays evictable.
     """
     imported = {name.split(".", 1)[0] for name in list(sys.modules)}
     return frozenset(PROTECTED_RUNTIME_MODULES | {
         name for name in imported if name and name.isidentifier()
         and not name.startswith("_")
     })
+
 
 class SkillManager(Thread):
     """Manages the loading, activation, and deactivation of Mycroft skills."""
@@ -123,21 +112,10 @@ class SkillManager(Thread):
                  enable_event_scheduler: bool = False,
                  enable_file_watcher: bool = True,
                  enable_skill_api: bool = False) -> None:
-        """Constructor
-
-        Args:
-            bus (event emitter): Mycroft messagebus connection
-            watchdog (callable): optional watchdog function
-            alive_hook (callable): callback function for skill alive status
-            started_hook (callable): callback function for skill started status
-            ready_hook (callable): callback function for skill ready status
-            error_hook (callable): callback function for skill error status
-            stopping_hook (callable): callback function for skill stopping status
-        """
-        super(SkillManager, self).__init__()
+        """The hooks are status callbacks; `watchdog` runs after each periodic scan."""
+        super().__init__()
         self.bus = bus
         self._settings_watchdog = None
-        # Set watchdog to argument or function returning None
         self._watchdog = watchdog or (lambda: None)
         callbacks = StatusCallbackMap(on_started=started_hook,
                                       on_alive=alive_hook,
@@ -160,10 +138,8 @@ class SkillManager(Thread):
         self._network_skill_timeout = 300
         self._allow_state_reloads = True
         self._logged_skill_warnings = set()
-        # Taken BEFORE skill discovery: find_skill_plugins() loads every skill
-        # entry point, which imports the skills and their libraries. A snapshot
-        # after it would protect exactly the dependencies this manager exists
-        # to refresh -- thalovant-skillkit among them.
+        # Taken BEFORE discovery: find_skill_plugins() imports the skills and
+        # their libraries, which a later snapshot would protect from refresh.
         self._protected_modules = _live_runtime_modules()
         self._detected_installed_skills = bool(find_skill_plugins())
         if not self._detected_installed_skills:
@@ -173,43 +149,32 @@ class SkillManager(Thread):
 
         self.config = Configuration()
 
-        # Config flag to enable deferred skill loading based on network/internet/GUI requirements.
-        # When disabled (default), all skills load unconditionally at startup.
-        # When enabled, skills with network_before_load, internet_before_load, or GUI requirements
-        # are deferred until those conditions are met.
+        # When enabled, skills with network_before_load or internet_before_load
+        # wait for that connectivity; by default every skill loads at startup.
         self._use_deferred_loading = self.config.get("skills", {}).get("use_deferred_loading", False)
 
         self.plugin_skills = {}
         self._plugin_skills_lock = threading.RLock()
         self._loading_plugin_skills = set()
-        # the serial of the attempt behind each tracked loader or reserved load,
-        # so that a pass judging a snapshot can tell the attempt it read from a
-        # later one under the same id
+        # attempt serial of each tracked loader or reserved load, so a pass
+        # judging a snapshot can tell its attempt from a later one for the same id
         self._plugin_skill_serials: Dict[str, int] = {}
         self._plugin_skill_last_serial = 0
         # ids whose package went undiscoverable while their load held the
-        # reservation. The sweep that noticed had no loader to detach yet, so
-        # it leaves the verdict here for `_load_plugin_skill` to honour.
+        # reservation; `_load_plugin_skill` honours the verdict.
         self._plugin_skill_unload_pending = set()
-        #: The installed version each loaded plugin skill was built from,
-        #: so an upgrade in place can be told from the version running.
+        #: installed version each loaded plugin skill was built from
         self._plugin_skill_versions: Dict[str, str] = {}
-        # Every installed distribution's version, as of the last installer
-        # run. A skill's own package is not the only thing an install can
-        # replace: see `_forget_upgraded_dependencies`. Taken when skills are
-        # first loaded rather than here -- reading every distribution costs a
-        # quarter of a second, and nothing can have been upgraded before the
-        # first load anyway. None until a scan has actually succeeded: an
-        # empty reading is a real answer on a runtime with nothing installed,
-        # and must not be confused with never having looked.
+        # Every installed distribution's version as of the last installer run.
+        # Read at the first skill load, not here: the scan costs ~0.25s. None
+        # until a scan succeeded; an empty dict is a valid reading.
         self._distribution_versions: Optional[Dict[str, str]] = None
         #: dotted modules each distribution ships, filled by _modules_of
         self._distribution_owned: Dict[str, Set[str]] = {}
         #: resolved file paths each distribution ships, filled by _modules_of
         self._distribution_files: Dict[str, Set[str]] = {}
-        # skill_id -> (attempt_count, last_attempt_time) for plugin skills whose
-        # load raised before a loader object existed (see _load_plugin_skill).
-        # These are retried with an exponential backoff instead of every scan.
+        # skill_id -> (attempt_count, last_attempt_time) of loads that raised
+        # before a loader existed; retried with exponential backoff
         self._plugin_skill_failures = {}
         self.num_install_retries = 0
         self.empty_skill_dirs = set()  # Save a record of empty skill dirs.
@@ -219,13 +184,9 @@ class SkillManager(Thread):
 
         self.status.bind(self.bus)
 
-        # Connect SessionManager to the bus regardless of whether the intent
-        # service runs in this process: speak(wait=True)/wait_while_speaking
-        # depend on SessionManager.bus being set, and skills-only processes
-        # (enable_intent_service=False, e.g. --disable-intent-service) would
-        # otherwise never get it. Guarded so the monolith path (intent
-        # service enabled in this same process) does not register the five
-        # SessionManager bus handlers twice via IntentService.__init__.
+        # speak(wait=True) needs SessionManager.bus, also in skills-only
+        # processes. The guard keeps IntentService.__init__ from registering
+        # the SessionManager bus handlers a second time.
         if SessionManager.bus is not self.bus:
             SessionManager.connect_to_bus(self.bus)
 
@@ -233,7 +194,7 @@ class SkillManager(Thread):
         self.osm = SkillsStore(self.bus) if enable_installer else None
         self.event_scheduler = EventScheduler(self.bus, autostart=False) if enable_event_scheduler else None
         if self.event_scheduler:
-            self.event_scheduler.daemon = True # TODO - add kwarg in EventScheduler
+            self.event_scheduler.daemon = True  # TODO - add kwarg in EventScheduler
             self.event_scheduler.start()
         self.intents = IntentService(self.bus) if enable_intent_service else None
         if enable_skill_api:
@@ -243,15 +204,11 @@ class SkillManager(Thread):
 
     @property
     def blacklist(self) -> List[str]:
-        """Get the list of blacklisted skills from the configuration.
-
-        Returns:
-            list: List of blacklisted skill ids.
-        """
+        """Blacklisted skill ids, read from the config on each access."""
         return Configuration().get("skills", {}).get("blacklisted_skills", [])
 
     def _init_filewatcher(self) -> None:
-        """Initialize the file watcher to monitor skill settings files for changes."""
+        """Watch the skill settings files."""
         sspath = f"{get_xdg_config_save_path()}/skills/"
         os.makedirs(sspath, exist_ok=True)
         self._settings_watchdog = FileWatcher([sspath],
@@ -260,11 +217,7 @@ class SkillManager(Thread):
                                               ignore_creation=True)
 
     def _handle_settings_file_change(self, path: str) -> None:
-        """Handle changes to skill settings files.
-
-        Args:
-            path (str): Path to the settings file that has changed.
-        """
+        """Announce a changed skill `settings.json` on the bus."""
         if path.endswith("/settings.json"):
             skill_id = path.split("/")[-2]
             LOG.info(f"skill settings.json change detected for {skill_id}")
@@ -272,7 +225,7 @@ class SkillManager(Thread):
                                   {"skill_id": skill_id}))
 
     def _sync_skill_loading_state(self) -> None:
-        """Synchronize the loading state of skills with the current system state."""
+        """Ask for connectivity and emit the matching connected message."""
         resp = self.bus.wait_for_response(Message("ovos.PHAL.internet_check"))
         network = False
         internet = False
@@ -296,8 +249,7 @@ class SkillManager(Thread):
             self.bus.emit(Message("mycroft.network.connected"))
 
     def _define_message_bus_events(self) -> None:
-        """Define message bus events with handlers defined in this class."""
-        # Update upon request
+        """Register the bus handlers."""
         self.bus.on('skillmanager.list', self.send_skill_list)
         self.bus.on('skillmanager.deactivate', self.deactivate_skill)
         self.bus.on('skillmanager.keep', self.deactivate_except)
@@ -305,18 +257,14 @@ class SkillManager(Thread):
         self.bus.on('skillmanager.rescan', self.handle_rescan_request)
 
         # The installer reloads the plugin manager before it reports a
-        # completed install, so a scan issued on that report already sees the
-        # new entry points; without it the package waited for the periodic scan
+        # completed install, so a scan on that report sees the new entry points
         self.bus.on('ovos.skills.install.complete', self.handle_install_complete)
         self.bus.on('ovos.pip.install.complete', self.handle_install_complete)
 
-        # The installer reloads the plugin manager before it reports a
-        # completed uninstall, so discovery no longer returns the removed
-        # package; drop the loaded skills that went with it
+        # likewise on uninstall: discovery no longer returns the removed package
         self.bus.on('ovos.skills.uninstall.complete', self.handle_uninstall_complete)
         self.bus.on('ovos.pip.uninstall.complete', self.handle_uninstall_complete)
 
-        # Load skills waiting for connectivity (only if deferred loading is enabled)
         if self._use_deferred_loading:
             self.bus.on("mycroft.network.connected", self.handle_network_connected)
             self.bus.on("mycroft.internet.connected", self.handle_internet_connected)
@@ -327,11 +275,7 @@ class SkillManager(Thread):
 
     @property
     def skills_config(self) -> dict:
-        """Get the skills service configuration.
-
-        Returns:
-            dict: Skills configuration.
-        """
+        """The ``skills`` section of the config."""
         return self.config['skills']
 
     def _is_plugin_skill_tracked(self, skill_id):
@@ -341,16 +285,14 @@ class SkillManager(Thread):
                     skill_id in self._loading_plugin_skills)
 
     def _reserve_plugin_skill_load(self, skill_id):
-        """Mark a skill as loading so overlapping scans skip it."""
+        """Mark a skill as loading so overlapping scans skip it; False if already tracked."""
         with self._plugin_skills_lock:
             if skill_id in self.plugin_skills or skill_id in self._loading_plugin_skills:
                 return False
             self._loading_plugin_skills.add(skill_id)
             self._plugin_skill_last_serial += 1
             self._plugin_skill_serials[skill_id] = self._plugin_skill_last_serial
-            # a verdict can only speak for the reservation it was recorded
-            # against; clearing here keeps an older one from discarding this
-            # attempt, which starts from a package that is discoverable again
+            # an older uninstall verdict must not discard this attempt
             self._plugin_skill_unload_pending.discard(skill_id)
             return True
 
@@ -364,15 +306,9 @@ class SkillManager(Thread):
                                      version: Optional[str] = None) -> None:
         """Remember the installed version a freshly loaded skill was read from.
 
-        The version belongs to the class that was loaded, so the caller passes
-        the one it read beside that class. Reading it here instead would let
-        an upgrade landing *during* the load be recorded against the previous
-        code, and the upgrade check would then find the versions agree and
-        leave the old code answering.
-
-        Args:
-            skill_id (str): The skill that was loaded.
-            version (str): The version read with the class, when known.
+        The caller passes the version it read before the load. Reading it here
+        would record an upgrade that landed during the load against the old
+        code, and the upgrade check would then leave that code answering.
         """
         if version is None:
             version = self._declared_skill_versions().get(skill_id)
@@ -382,7 +318,7 @@ class SkillManager(Thread):
             self._plugin_skill_versions[skill_id] = version
 
     def _should_retry_plugin_skill(self, skill_id: str) -> bool:
-        """Check whether enough time has passed to retry a previously failed load."""
+        """True when the backoff of a previously failed load has elapsed."""
         with self._plugin_skills_lock:
             failure = self._plugin_skill_failures.get(skill_id)
         if failure is None:
@@ -393,18 +329,18 @@ class SkillManager(Thread):
         return time.time() - last_attempt >= delay
 
     def _record_plugin_skill_failure(self, skill_id: str) -> None:
-        """Record a failed load attempt, extending the backoff before the next retry."""
+        """Record a failed load, extending the backoff."""
         with self._plugin_skills_lock:
             attempts, _ = self._plugin_skill_failures.get(skill_id, (0, 0.0))
             self._plugin_skill_failures[skill_id] = (attempts + 1, time.time())
 
     def _clear_plugin_skill_failure(self, skill_id: str) -> None:
-        """Clear any recorded backoff once a skill loads successfully."""
+        """Forget the backoff of a skill."""
         with self._plugin_skills_lock:
             self._plugin_skill_failures.pop(skill_id, None)
 
     def _defer_skill_load_until_startup_complete(self):
-        """Queue connectivity-triggered skill loads until the intent service is ready."""
+        """True when startup is not complete, and the load is queued for it."""
         with self._startup_lock:
             if self._startup_complete_event.is_set():
                 return False
@@ -412,7 +348,7 @@ class SkillManager(Thread):
             return True
 
     def _mark_startup_complete_and_consume_deferred(self):
-        """Atomically mark startup complete and consume any deferred load request."""
+        """Mark startup complete; True if a load was deferred meanwhile."""
         with self._startup_lock:
             self._startup_complete_event.set()
             deferred_skill_load_pending = self._deferred_skill_load_event.is_set()
@@ -420,7 +356,7 @@ class SkillManager(Thread):
             return deferred_skill_load_pending
 
     def _process_deferred_skill_load(self):
-        """Replay the earliest deferred connectivity-triggered load after startup."""
+        """Replay the deferred load for the best connectivity reached."""
         if self._connected_event.is_set():
             self._load_on_internet()
         elif self._network_event.is_set():
@@ -429,12 +365,8 @@ class SkillManager(Thread):
             self._load_new_skills()
 
     def handle_gui_connected(self, message):
-        """Handle GUI connection event.
-
-        Args:
-            message: Message containing information about the GUI connection.
-        """
-        # Some GUI extensions, such as mobile, may request that skills never unload
+        """Handle ``mycroft.gui.available``."""
+        # a GUI such as mobile may ask that skills never unload
         self._allow_state_reloads = not message.data.get("permanent", False)
         if not self._gui_event.is_set():
             LOG.debug("GUI Connected")
@@ -444,41 +376,25 @@ class SkillManager(Thread):
             self._load_new_skills()
 
     def handle_gui_disconnected(self, message: Message) -> None:
-        """Handle GUI disconnection event.
-
-        Args:
-            message: Message containing information about the GUI disconnection.
-        """
+        """Handle ``mycroft.gui.unavailable``."""
         if self._allow_state_reloads:
             self._gui_event.clear()
             self._unload_on_gui_disconnect()
 
     def handle_internet_disconnected(self, message: Message) -> None:
-        """Handle internet disconnection event.
-
-        Args:
-            message: Message containing information about the internet disconnection.
-        """
+        """Handle ``mycroft.internet.disconnected``."""
         if self._allow_state_reloads:
             self._connected_event.clear()
             self._unload_on_internet_disconnect()
 
     def handle_network_disconnected(self, message: Message) -> None:
-        """Handle network disconnection event.
-
-        Args:
-            message: Message containing information about the network disconnection.
-        """
+        """Handle ``mycroft.network.disconnected``."""
         if self._allow_state_reloads:
             self._network_event.clear()
             self._unload_on_network_disconnect()
 
     def handle_internet_connected(self, message: Message) -> None:
-        """Handle internet connection event.
-
-        Args:
-            message: Message containing information about the internet connection.
-        """
+        """Handle ``mycroft.internet.connected``."""
         if not self._connected_event.is_set():
             LOG.debug("Internet Connected")
             self._network_event.set()
@@ -488,11 +404,7 @@ class SkillManager(Thread):
             self._load_on_internet()
 
     def handle_network_connected(self, message: Message) -> None:
-        """Handle network connection event.
-
-        Args:
-            message: Message containing information about the network connection.
-        """
+        """Handle ``mycroft.network.connected``."""
         if not self._network_event.is_set():
             LOG.debug("Network Connected")
             self._network_event.set()
@@ -501,35 +413,14 @@ class SkillManager(Thread):
             self._load_on_network()
 
     def load_plugin_skills(self, network: Optional[bool] = None, internet: Optional[bool] = None) -> bool:
-        """Load plugin skills based on network and internet status.
-
-        Args:
-            network (bool): Network connection status.
-            internet (bool): Internet connection status.
-
-        Returns:
-            bool: True if new skills were loaded, False otherwise.
-        """
+        """Load the untracked plugin skills; True if any was loaded."""
         return bool(self._load_untracked_plugin_skills(network=network, internet=internet))
 
     def _load_untracked_plugin_skills(self, network: Optional[bool] = None,
                                       internet: Optional[bool] = None) -> List[str]:
-        """Load every discoverable plugin skill that is not yet tracked.
-
-        Args:
-            network (bool): Network connection status.
-            internet (bool): Internet connection status.
-
-        Returns:
-            List[str]: Ids of the skills this call loaded, in discovery order.
-        """
+        """Load every discoverable untracked plugin skill; returns the loaded ids in discovery order."""
         if self._distribution_versions is None:
-            # The baseline an installer run is later compared against. Seeded
-            # here because this is what every startup path reaches -- the
-            # usual one is `_load_new_skills`, which never calls
-            # `load_plugin_skills` -- and this is the first moment there are
-            # skills to upgrade. Doing it in `__init__` made every test that
-            # builds a manager pay for a full distribution scan.
+            # baseline for the next installer run; every startup path reaches here
             self._distribution_versions = self._installed_distributions()
         loaded: List[str] = []
         if network is None:
@@ -548,9 +439,8 @@ class SkillManager(Thread):
                     LOG.warning(f"{skill_id} is blacklisted, it will NOT be loaded")
                     LOG.info(f"Consider uninstalling {skill_id} instead of blacklisting it")
                 continue
-            if self._is_plugin_skill_tracked(skill_id):
-                continue
-            if not self._should_retry_plugin_skill(skill_id):
+            if (self._is_plugin_skill_tracked(skill_id)
+                    or not self._should_retry_plugin_skill(skill_id)):
                 continue
             skill_loader = self._get_plugin_skill_loader(skill_id, init_bus=False,
                                                          skill_class=plug)
@@ -568,37 +458,19 @@ class SkillManager(Thread):
         return loaded
 
     def _get_internal_skill_bus(self) -> MessageBusClient:
-        """Get a dedicated skill bus connection per skill.
-
-        Returns:
-            MessageBusClient: Internal skill bus.
-        """
-        if not self.config["websocket"].get("shared_connection", True):
-            # See BusBricker skill to understand why this matters.
-            # Any skill can manipulate the bus from other skills.
-            # This patch ensures each skill gets its own connection that can't be manipulated by others.
-            # https://github.com/EvilJarbas/BusBrickerSkill
-            bus = MessageBusClient(cache=True)
-            bus.run_in_thread()
-        else:
-            bus = self.bus
+        """The shared bus, or a private connection per skill when ``shared_connection`` is off."""
+        if self.config["websocket"].get("shared_connection", True):
+            return self.bus
+        # a skill on the shared bus can manipulate the bus of every other skill
+        # (https://github.com/EvilJarbas/BusBrickerSkill)
+        bus = MessageBusClient(cache=True)
+        bus.run_in_thread()
         return bus
 
     def _get_plugin_skill_loader(self, skill_id: str, init_bus: bool = True,
                                   skill_class: Optional[type] = None) -> PluginSkillLoader:
-        """Get a plugin skill loader.
-
-        Args:
-            skill_id (str): ID of the skill.
-            init_bus (bool): Whether to initialize the internal skill bus.
-            skill_class (type): Optional skill class to use.
-
-        Returns:
-            PluginSkillLoader: Plugin skill loader instance.
-        """
-        bus = None
-        if init_bus:
-            bus = self._get_internal_skill_bus()
+        """Build a loader, with a skill bus only when `init_bus` is set."""
+        bus = self._get_internal_skill_bus() if init_bus else None
         loader = PluginSkillLoader(bus, skill_id)
         if skill_class:
             loader.skill_class = skill_class
@@ -607,29 +479,17 @@ class SkillManager(Thread):
     def _load_plugin_skill(self, skill_id: str, skill_plugin: type, reserved: bool = False,
                            version: Optional[str] = None,
                            version_read: bool = False) -> Optional[PluginSkillLoader]:
-        """Load a plugin skill.
+        """Load a plugin skill; returns its loader, or None if the load failed or was abandoned.
 
-        Args:
-            skill_id (str): ID of the skill.
-            skill_plugin: Plugin skill class.
-            reserved (bool): True if the caller already marked the skill as loading.
-            version (str): The skill's installed version, if the caller read it.
-            version_read (bool): True if the caller already read the installed
-                versions, so a None ``version`` means the skill declares none
-                and is not looked up again.
-
-        Returns:
-            PluginSkillLoader: Loaded plugin skill loader instance if successful, None otherwise.
+        `reserved`: the caller already reserved the load. `version_read`: the
+        caller already read the versions, so a None `version` means none declared.
         """
         if not reserved and not self._reserve_plugin_skill_load(skill_id):
             LOG.debug(f"Skipping duplicate load attempt for {skill_id}; load already in progress")
             return None
 
-        # Read before the load, so it belongs to `skill_plugin` -- the class
-        # the caller discovered -- and not to an upgrade that lands while
-        # this load is running. Recording the later one would leave the
-        # upgrade check comparing the new version against itself and the old
-        # code still answering.
+        # Read before the load so it belongs to `skill_plugin`, not to an
+        # upgrade landing during the load.
         if version is None and not version_read:
             version = self._declared_skill_versions().get(skill_id)
 
@@ -642,9 +502,8 @@ class SkillManager(Thread):
             load_status = False
         finally:
             with self._plugin_skills_lock:
-                # read the verdict and drop the reservation in one step, so a
-                # sweep either lands before this (and is honoured here) or
-                # after (and detaches the loader itself)
+                # one step: a sweep lands before (honoured here) or after
+                # (detaches the loader itself)
                 abandoned = skill_id in self._plugin_skill_unload_pending
                 self._plugin_skill_unload_pending.discard(skill_id)
                 if skill_loader is not None and not abandoned:
@@ -654,8 +513,7 @@ class SkillManager(Thread):
                     self._plugin_skill_serials.pop(skill_id, None)
                 self._loading_plugin_skills.discard(skill_id)
             if abandoned:
-                # the package is gone, so this is not a failure to back off
-                # from: a reinstall should load on the next scan
+                # not a failure: a reinstall must load on the next scan
                 self._clear_plugin_skill_failure(skill_id)
                 self._logged_skill_warnings.discard(skill_id)
                 LOG.info(f"Discarding {skill_id}: its package was uninstalled "
@@ -664,19 +522,11 @@ class SkillManager(Thread):
             elif skill_loader is not None:
                 if load_status:
                     self._clear_plugin_skill_failure(skill_id)
-                    # what this load read from disk, so a later upgrade in
-                    # place can be told from the version now running
                     self._record_plugin_skill_version(skill_id, version)
-                    # announced once the loader is tracked, and never for a load the
-                    # uninstall abandoned: a consumer acting on this finds the skill
-                    # present, and is not told about one that was just shut down
+                    # emitted after tracking, never for an abandoned load
                     self.bus.emit(Message("mycroft.skill.loaded", {"skill_id": skill_id}))
             else:
-                # `_get_plugin_skill_loader`/`.load()` raised before a loader
-                # object existed - there is nothing to track in
-                # `self.plugin_skills`, so record the failure separately or
-                # this skill would look "never attempted" and get retried
-                # (and its intents re-registered) on every 30s scan forever.
+                # raised before a loader existed: back off, or every scan retries
                 self._record_plugin_skill_failure(skill_id)
 
         if abandoned:
@@ -684,14 +534,12 @@ class SkillManager(Thread):
         return skill_loader if load_status else None
 
     def wait_for_intent_service(self) -> None:
-        """ensure IntentService reported ready to accept skill messages"""
+        """Block until the intent service is ready; raises RuntimeError on stop or timeout."""
         max_wait: int = self.config.get("skills", {}).get("intent_service_timeout", 300)
         elapsed: int = 0
         start_time = time.monotonic()
         if self.intents is not None:
-            # The intent service runs in this process: read its state instead
-            # of asking over the bus, where every miss cost a reply round trip
-            # plus a one second sleep before the next question.
+            # in-process: read its state instead of a bus round trip per poll
             while not self._stop_event.is_set() and elapsed < max_wait:
                 if self.intents.status.state >= ProcessState.READY:
                     return
@@ -746,8 +594,6 @@ class SkillManager(Thread):
 
         LOG.info("ovos-core is ready! additional skills can now be loaded")
 
-        # Scan the file folder that contains Skills.  If a Skill is updated,
-        # unload the existing version from memory and reload from the disk.
         while not self._stop_event.wait(30):
             try:
                 self._load_new_skills()
@@ -792,52 +638,30 @@ class SkillManager(Thread):
 
     def _load_new_skills(self, network: Optional[bool] = None,
                           internet: Optional[bool] = None) -> List[str]:
-        """Handle loading of skills installed since startup.
+        """Load the skills installed since startup; returns the loaded ids.
 
-        Args:
-            network (bool): Network connection status.
-            internet (bool): Internet connection status.
-
-        Returns:
-            List[str]: Ids of the skills this call loaded.
+        Unset `network`/`internet` come from the connectivity events when
+        deferred loading is on, and are True otherwise.
         """
-        if self._use_deferred_loading:
-            # When deferred loading is enabled, check event flags for gating
-            if network is None:
-                network = self._network_event.is_set()
-            if internet is None:
-                internet = self._connected_event.is_set()
-        else:
-            # When deferred loading is disabled, bypass gating and load all skills
-            if network is None:
-                network = True
-            if internet is None:
-                internet = True
+        if network is None:
+            network = self._network_event.is_set() if self._use_deferred_loading else True
+        if internet is None:
+            internet = self._connected_event.is_set() if self._use_deferred_loading else True
 
         loaded = self._load_untracked_plugin_skills(network=network, internet=internet)
 
         if loaded:
-            # Pipeline engines consume intent registrations as they arrive;
-            # engines with a deferred training step (e.g. padatious) train on
-            # this request. It is fire-and-forget: no reply topic is part of
-            # the spec, a single responder could not speak for every loaded
-            # pipeline, and most engines have nothing pending — so blocking
-            # here only stalled boot until a timeout on installs without a
-            # deferred-training engine.
+            # fire-and-forget: engines with a deferred training step (padatious)
+            # train now; no reply exists to wait for
             LOG.debug("Requesting pipeline intent training")
             self.bus.emit(Message("mycroft.skills.train"))
         return loaded
 
     def _rescan_plugin_skills(self) -> List[str]:
-        """Run one discovery pass now instead of waiting for the periodic scan.
+        """Run one discovery pass now; returns the loaded ids.
 
-        Until the manager is ready, ``run()`` owns the first load: it waits
-        for the intent service so no registration is lost, and anything that
-        became discoverable before then is picked up by that load or by the
-        periodic scan that follows it.
-
-        Returns:
-            List[str]: Ids of the skills this pass loaded.
+        Before the manager is ready ``run()`` owns the first load, which waits
+        for the intent service so no registration is lost.
         """
         if not self.is_all_loaded():
             LOG.debug("Skill manager is not ready yet, leaving the new skills to the startup load")
@@ -849,17 +673,10 @@ class SkillManager(Thread):
             return []
 
     def handle_install_complete(self, message: Message) -> None:
-        """Load the plugin skills an installer run just made discoverable.
-
-        Args:
-            message: ``ovos.skills.install.complete`` or ``ovos.pip.install.complete``.
-        """
-        # Upgrades first, and the order matters. Everything below imports:
-        # a skill rebuilt while an upgraded dependency is still cached is
-        # built against the old library, and one needing a symbol only the
-        # new library has cannot be built at all. A rescan run first would
-        # build a newly declared skill from the stale modules and record it
-        # against the new version, leaving the upgrade check nothing to see.
+        """Reload upgraded skills and load new ones after an install.complete message."""
+        # Order matters: a skill built while an upgraded dependency is still
+        # cached uses the old library, and a rescan first would record a skill
+        # built from stale modules against the new version.
         forgotten = self._forget_upgraded_dependencies()
         if forgotten:
             LOG.info(f"Forgot upgraded dependencies before reloading: {forgotten}")
@@ -870,30 +687,17 @@ class SkillManager(Thread):
         if loaded:
             LOG.info(f"Loaded skills reported by the installer: {loaded}")
         if reloaded and not loaded:
-            # `_load_new_skills()` trains the deferred engines after a load;
-            # a reload registers intents just the same, and an upgrade that
-            # changed them leaves padatious on the previous set otherwise.
-            # Only when the scan did not already do it.
+            # a reload registers intents too, and the scan trains only after a load
             self.bus.emit(Message("mycroft.skills.train"))
 
     def handle_rescan_request(self, message: Message) -> None:
-        """Scan for newly installed plugin skills and report what was loaded.
-
-        Args:
-            message: ``skillmanager.rescan``; the response carries ``loaded``,
-                the ids this scan loaded, empty when it loaded nothing.
-        """
+        """Rescan on ``skillmanager.rescan``; the response carries the loaded ids as ``loaded``."""
         loaded = self._rescan_plugin_skills()
         self.bus.emit(message.response({"loaded": loaded}))
 
     def _unload_plugin_skill(self, skill_id: str) -> None:
-        """Unload a plugin skill.
-
-        Args:
-            skill_id (str): Identifier of the plugin skill to unload.
-        """
-        # Get skill_loader while holding lock, then release lock before shutdown
-        # to prevent deadlocks if skill shutdown code tries to re-enter the lock
+        """Unload a plugin skill."""
+        # shut down outside the lock: skill shutdown code may re-enter it
         skill_loader = None
         with self._plugin_skills_lock:
             if skill_id in self.plugin_skills:
@@ -905,14 +709,7 @@ class SkillManager(Thread):
         self._shutdown_skill_loader(skill_loader)
 
     def _shutdown_skill_loader(self, skill_loader: Optional[PluginSkillLoader]) -> None:
-        """Run the shutdown hooks of a loader already detached from tracking.
-
-        The caller holds no lock here: skill shutdown code may re-enter
-        ``_plugin_skills_lock`` and running it under that lock deadlocks.
-
-        Args:
-            skill_loader: The detached loader, or None when nothing was detached.
-        """
+        """Shut down a detached loader; the caller must not hold ``_plugin_skills_lock``."""
         if skill_loader is None or skill_loader.instance is None:
             return
         try:
@@ -926,14 +723,9 @@ class SkillManager(Thread):
 
     @staticmethod
     def _declared_skill_versions() -> Dict[str, str]:
-        """The installed version behind every declared skill entry point.
+        """Entry point name to distribution version, read from metadata without importing.
 
-        Read from package metadata without importing anything, the same way
-        `_declared_skill_plugins()` reads the names beside them.
-
-        Returns:
-            Entry point name to distribution version. A skill whose metadata
-            cannot be read is left out rather than guessed at.
+        A skill whose metadata cannot be read is left out.
         """
         versions: Dict[str, str] = {}
         try:
@@ -952,32 +744,22 @@ class SkillManager(Thread):
 
     @staticmethod
     def _installed_distributions() -> Optional[Dict[str, str]]:
-        """Every installed distribution's version, read without importing.
+        """Normalized distribution name to version, or None if the scan failed.
 
-        Deliberately does NOT read each distribution's file list: that parses
-        a RECORD per package and this runs at every install. The modules are
-        read separately, for the handful that actually changed.
-
-        Returns:
-            Normalized distribution name to version, or None if the scan
-            itself failed. The two are not the same: a runtime with nothing
-            installed legitimately reads empty, and treating a failed scan as
-            empty would let the next install record a post-upgrade baseline
-            and forget nothing, for the life of the process.
+        None is not an empty dict: treating a failed scan as empty would record
+        a post-upgrade baseline and forget nothing. File lists are not read
+        here (a RECORD parse per package); `_modules_of` reads them for the
+        changed distributions.
         """
         versions: Dict[str, str] = {}
         try:
             for dist in distributions():
                 name = (dist.metadata["Name"] if dist.metadata else None) or ""
-                version = getattr(dist, "version", None)
-                key = canonicalize_name(name.strip()) if name.strip() else ""
-                # FIRST wins, not last. One name can be installed twice on one
-                # path -- a hosted runtime installs skills into a writable venv
-                # layered over the image's, and both copies are returned here.
-                # `distributions()` walks sys.path in order, so the first is the
-                # one an import actually gets; recording the later one pins the
-                # version to a copy nothing ever imports, and an upgrade of the
-                # live copy then looks like no change at all.
+                version = dist.version
+                key = canonicalize_name(name.strip())
+                # FIRST wins: a name installed twice (a venv layered over the
+                # image's) is returned twice, and `distributions()` walks
+                # sys.path in order, so the first copy is the one imported.
                 if key and version and key not in versions:
                     versions[key] = str(version)
         except Exception:
@@ -986,11 +768,11 @@ class SkillManager(Thread):
         return versions
 
     def _modules_of(self, names: Set[str]) -> Dict[str, Set[str]]:
-        """The top-level modules each named distribution installs.
+        """The top-level modules each named distribution installs, in one pass.
 
-        One pass for all of them. ``top_level.txt`` when the wheel carries
-        one, and otherwise the first path component of the files it recorded.
-        Nothing is imported.
+        Uses ``top_level.txt``, else the first path component of the recorded
+        files. A distribution that cannot be read is left out. Also fills
+        `_distribution_owned` and `_distribution_files`. Imports nothing.
         """
         found: Dict[str, Set[str]] = {}
         if not names:
@@ -998,7 +780,7 @@ class SkillManager(Thread):
         try:
             for dist in distributions():
                 raw = (dist.metadata["Name"] if dist.metadata else None) or ""
-                name = canonicalize_name(raw.strip()) if raw.strip() else ""
+                name = canonicalize_name(raw.strip())
                 if name not in names or name in found:
                     continue
                 modules: Set[str] = set()
@@ -1015,17 +797,11 @@ class SkillManager(Thread):
                                     head = head.split(".", 1)[0]
                                 modules.add(head)
                 except Exception:
-                    # Left out of the result on purpose. The caller holds that
-                    # distribution at its old version so the next install
-                    # tries again, instead of recording the upgrade as done.
+                    # left out on purpose: the caller then retries it next install
                     LOG.debug(f"Could not read the modules of {name}")
                     continue
-                # The dotted modules this distribution actually ships, not
-                # just their top level. Two distributions can share a
-                # namespace -- `shared` from dist-a and `shared.plugin_b` from
-                # dist-b -- and evicting everything under a shared top level
-                # would forget the other distribution's code on an upgrade
-                # that never touched it.
+                # dotted modules, not top levels: two distributions can share a
+                # namespace, and evicting the top level would forget the other's code
                 owned: Set[str] = set()
                 files: Set[str] = set()
                 try:
@@ -1063,23 +839,17 @@ class SkillManager(Thread):
                            files: Set[str]) -> Set[str]:
         """The cached modules an upgrade of one distribution should drop.
 
-        Ownership is decided per module, not by name prefix. Two distributions
-        can install under one package -- `shared.plugin_a` from dist-a,
-        `shared.plugin_b` from dist-b, or both under `shared.plugins` -- and a
-        prefix match forgets the other one's unchanged code. A cached child of
-        an owned package is this distribution's only when its file is one this
-        distribution installed; a child with no file (created at runtime, or a
-        namespace portion) goes with its parent.
+        Ownership is per module, not by name prefix: distributions can install
+        under one package, and a prefix match forgets the other's code. A cached
+        child of an owned package is dropped only if its file is one this
+        distribution installed, or if it has no file (runtime-created or a
+        namespace portion).
 
-        A parent that still has a retained child is kept. Python binds a
-        submodule onto its parent only when the submodule is imported, so a
-        re-imported parent would lose the binding to a child that stayed in
-        the cache -- `shared.plugin_b` would still import, but `shared` would
-        no longer have it. A forgotten child of a kept parent is rebound onto
-        it by the import that reads the new code.
+        A parent with a retained child is kept: Python binds a submodule onto
+        its parent only on import, so a re-imported parent would lose the
+        binding to a child still cached.
 
-        Without a readable file list this falls back to the broader top-level
-        rule, rather than forget nothing.
+        Without a file list, falls back to the top-level rule.
         """
         cached = list(sys.modules.items())
         doomed: Set[str] = set()
@@ -1113,36 +883,19 @@ class SkillManager(Thread):
         return doomed
 
     def _forget_upgraded_dependencies(self) -> List[str]:
-        """Drop upgraded DEPENDENCIES from the import cache, not just skills.
+        """Drop the modules of upgraded dependencies from the import cache.
 
-        `_forget_skill_modules` forgets the skill's own package. That is not
-        enough: an installer upgrading a skill upgrades whatever the new
-        version requires, and a shared helper library is the common case. The
-        process keeps the old library in `sys.modules` for ever, so every
-        skill reloaded afterwards is built against it -- and one that needs a
-        symbol only the new version has cannot import at all.
+        An upgrade replaces what a skill requires too. `sys.modules` keeps the
+        old library, so skills reloaded afterwards are built against it, and
+        one needing a symbol only the new version has cannot import.
+        `_protected_modules` are never forgotten.
 
-        Seen in production on 2026-09-22: `thalovant-skillkit` went 0.16.0 ->
-        0.18.0 as a dependency of a skill upgrade, and the next three skills
-        to reload each died on a name the running copy did not have --
-        `ShuffleBagPool`, `combined_lines`, `ThalovantConversationalCommonPlaySkill`.
-        All three were on disk. The manager logged "not discoverable after
-        its upgrade, leaving it unloaded" and gave up, and only a restart of
-        the process brought them back.
-
-        The runtime's own machinery is never forgotten. Re-importing it under
-        a live process would leave running skills as instances of classes
-        their own module no longer defines; a change there is a restart, and
-        pretending otherwise would trade a dead skill for a corrupt one.
-
-        Returns:
-            List[str]: The distributions whose modules this call forgot.
+        Returns the distributions whose modules were forgotten.
         """
         previous = self._distribution_versions
         current = self._installed_distributions()
         if current is None:
-            # The baseline stands. Replacing it with a guess would be worse
-            # than knowing nothing about this install.
+            # keep the baseline rather than replace it with a guess
             return []
         if previous is None:
             self._distribution_versions = current
@@ -1153,10 +906,8 @@ class SkillManager(Thread):
             self._distribution_versions = current
             return []
         installs = self._modules_of(changed)
-        # A changed distribution whose modules could not be read keeps its old
-        # version, so the next install sees it as changed and tries again. Any
-        # other outcome would record an upgrade that was never acted on and
-        # leave the stale modules cached until the process restarts.
+        # a distribution whose modules could not be read keeps its old version,
+        # so the next install retries it
         self._distribution_versions = {
             name: (version if name not in changed or name in installs
                    else previous.get(name, version))
@@ -1168,15 +919,13 @@ class SkillManager(Thread):
                        if module not in self._protected_modules}
             if not modules:
                 continue
-            dropped = False
             owned = {m for m in self._distribution_owned.get(name) or set()
                      if m.split(".")[0] in modules}
             doomed = self._modules_to_forget(
                 owned, modules, self._distribution_files.get(name) or set())
-            for cached in sorted(doomed):
+            for cached in doomed:
                 sys.modules.pop(cached, None)
-                dropped = True
-            if dropped:
+            if doomed:
                 forgotten.append(name)
                 LOG.info(f"{name} changed {previous[name]} -> {current[name]}; "
                          "forgetting its modules so reloads read the new code")
@@ -1185,18 +934,9 @@ class SkillManager(Thread):
         return forgotten
 
     def _forget_skill_modules(self, skill_id: str) -> None:
-        """Drop a skill's package from the import cache so it is read again.
-
-        pip replaces the files on disk; `sys.modules` still holds the module
-        objects built from the previous ones, and an entry point loaded again
-        hands back that same cached module. Without this the manager unloads
-        and reloads a skill and gets the version it already had.
-
-        Args:
-            skill_id (str): The skill whose package should be forgotten.
-        """
+        """Drop a skill's package from the import cache, or a reload gets the old code."""
         loader = self.plugin_skills.get(skill_id)
-        skill_class = getattr(loader, "skill_class", None) if loader else None
+        skill_class = loader.skill_class if loader else None
         module = getattr(skill_class, "__module__", "") or ""
         package = module.split(".")[0]
         if not package:
@@ -1210,15 +950,8 @@ class SkillManager(Thread):
     def _reload_upgraded_plugin_skills(self) -> List[str]:
         """Reload the loaded plugin skills whose installed version changed.
 
-        An installer that upgrades a skill already running leaves the new
-        files on disk and the old code in memory: discovery only ever loads
-        what is *new*, so an upgrade in place is silently a no-op and the
-        runtime keeps answering from the previous version until the process
-        restarts. Seen in the wild as a skill reporting the version it had
-        just been upgraded to while still running the one before it.
-
-        Returns:
-            List[str]: Ids of the skills this call reloaded.
+        Discovery only loads new skills, so an upgrade in place would keep the
+        old code answering until a restart. Returns the reloaded ids.
         """
         installed = self._declared_skill_versions()
         if not installed:
@@ -1233,13 +966,9 @@ class SkillManager(Thread):
             LOG.info(f"{skill_id} was upgraded {loaded[skill_id]} -> {now}, reloading it")
             self._forget_skill_modules(skill_id)
             self._unload_plugin_skill(skill_id)
-            # Reserve before loading, and keep the reservation for the whole
-            # attempt. Without it this pass cannot tell "my load failed" from
-            # "a scan got there first": `_load_plugin_skill()` answers None to
-            # both, and the detach below would then throw away a loader that
-            # the other attempt owns and had already loaded. The modules are
-            # forgotten either way, so an attempt that beat us here builds the
-            # new code too and there is nothing to redo.
+            # Hold the reservation for the whole attempt: `_load_plugin_skill()`
+            # returns None both for "my load failed" and "a scan got there
+            # first", and the detach below must only drop this attempt's loader.
             if not self._reserve_plugin_skill_load(skill_id):
                 LOG.debug(f"{skill_id} is already being loaded, leaving its upgrade to that attempt")
                 continue
@@ -1249,30 +978,23 @@ class SkillManager(Thread):
                 LOG.exception(f"Could not rediscover {skill_id} after its upgrade")
                 self._release_plugin_skill_load(skill_id)
                 continue
-            # read again after the purge: this is the version behind the
-            # class discovery just handed back
+            # re-read after the purge: the version behind the rediscovered class
             now = self._declared_skill_versions().get(skill_id, now)
             plug = plugins.get(skill_id)
             if plug is None:
-                # The package went away between the upgrade and here, or its
-                # import broke. The undiscoverable pass owns that case.
+                # package gone or import broken; the undiscoverable pass owns this
                 LOG.warning(f"{skill_id} is not discoverable after its upgrade, leaving it unloaded")
                 with self._plugin_skills_lock:
                     self._plugin_skill_versions.pop(skill_id, None)
                 self._release_plugin_skill_load(skill_id)
                 continue
-            # `_load_plugin_skill()` releases the reservation itself, and a
-            # load that succeeded keeps its serial on the tracked loader --
-            # releasing again here would take that serial away.
+            # `_load_plugin_skill()` releases the reservation itself; releasing
+            # again would take the serial from the tracked loader
             if self._load_plugin_skill(skill_id, plug, reserved=True, version=now):
                 reloaded.append(skill_id)
             else:
-                # `_load_plugin_skill()` tracks the loader it built even when
-                # the load failed, and records neither a version nor a retry
-                # for it. Left alone, the skill is tracked - so every later
-                # scan skips it - with nothing for the upgrade check to match
-                # on either, and it never loads again. This attempt held the
-                # reservation throughout, so the loader to detach is its own.
+                # a failed load stays tracked with no version or retry record,
+                # so no scan would ever load it again
                 LOG.warning(f"{skill_id} failed to load after its upgrade, detaching it for retry")
                 self._unload_plugin_skill(skill_id)
                 self._record_plugin_skill_failure(skill_id)
@@ -1280,16 +1002,11 @@ class SkillManager(Thread):
 
     @staticmethod
     def _declared_skill_plugins() -> Optional[Set[str]]:
-        """The skill entry points installed packages declare, without importing any of them.
+        """Declared skill entry point names, read without importing.
 
-        `find_skill_plugins()` reports what it could import and swallows the error when an
-        import fails, so an empty result means either "every skill package is gone" or
-        "nothing would import this time". Only package metadata separates those two, and
-        they call for opposite answers.
-
-        Returns:
-            The declared entry point names, or None when the metadata could not be read -
-            which is "cannot tell", not "nothing is installed".
+        `find_skill_plugins()` swallows import errors, so an empty result may
+        mean "uninstalled" or "would not import"; only metadata tells them
+        apart. None means the metadata could not be read ("cannot tell").
         """
         try:
             groups = [PluginTypes.SKILL.value]
@@ -1304,16 +1021,9 @@ class SkillManager(Thread):
             return None
 
     def _unload_undiscoverable_plugin_skills(self) -> List[str]:
-        """Unload the tracked plugin skills whose package is no longer discoverable.
-
-        Returns:
-            List[str]: Ids of the skills this call unloaded.
-        """
-        # What this pass judges is read before the packages are. A loader
-        # tracked or a load reserved after this point started from a package
-        # installed after the reading below, so it is not this pass's to
-        # remove, however stale that reading is by the time the verdicts
-        # land; each attempt's serial tells it from the one read here.
+        """Unload the tracked plugin skills whose package is gone; returns their ids."""
+        # Snapshot before reading the packages: an attempt started after this
+        # point is not this pass's to remove, and its serial tells it apart.
         with self._plugin_skills_lock:
             judged = {skill_id: self._plugin_skill_serials.get(skill_id)
                       for skill_id in set(self.plugin_skills) | self._loading_plugin_skills}
@@ -1322,13 +1032,8 @@ class SkillManager(Thread):
         except Exception:
             LOG.exception("Plugin skill discovery failed, keeping the loaded skills")
             return []
-        # `find_skill_plugins()` reports what it could import and swallows the error
-        # when an import fails, so a skill whose package is present but whose import
-        # broke is missing from `discoverable` exactly like an uninstalled one. Only
-        # the entry points the installed packages declare tell those apart, and that
-        # is read without importing anything, so it is read on every pass rather than
-        # only when nothing imported at all. Unloading on an import failure would shut
-        # a still-installed skill down and discard its loader.
+        # a broken import looks like an uninstall in `discoverable`; the
+        # declared entry points tell them apart, so never unload on import failure
         declared = self._declared_skill_plugins()
         if declared is None:
             LOG.warning("The installed skill entry points could not be read, so a "
@@ -1344,26 +1049,18 @@ class SkillManager(Thread):
                     if skill_id not in installed
                     and self._plugin_skill_serials.get(skill_id) == serial]
             removed = [skill_id for skill_id in gone if skill_id in self.plugin_skills]
-            # detach under the lock that decided the removal, and keep the
-            # loader instance rather than the id: once an id stops being
-            # tracked an overlapping pass is free to load a replacement for
-            # it, and a detach that named only the id would pop and shut down
-            # that replacement instead of the loader this pass chose
+            # detach under the deciding lock and keep the loader, not the id:
+            # a replacement may be loaded under the same id once it is untracked
             detached = [(skill_id, self.plugin_skills.pop(skill_id))
                         for skill_id in removed]
             for skill_id in removed:
                 self._plugin_skill_serials.pop(skill_id, None)
-            # a failed load leaves a backoff record and no loader; without
-            # this a reinstall of that package would wait out the backoff
+            # a failed load leaves a backoff record, which a reinstall must not wait out
             stale_failures = [skill_id for skill_id in self._plugin_skill_failures
                               if skill_id not in installed]
-            # a load in flight holds the reservation and is not in
-            # `plugin_skills` yet, so there is nothing to detach for it here.
-            # Record the verdict instead: `_load_plugin_skill` discards the
-            # loader it is about to track rather than reviving a dead package.
-            # Only the reservation read above gets it: one made since belongs
-            # to a reinstall, and `_reserve_plugin_skill_load` already cleared
-            # whatever an older pass had left for that id.
+            # a load in flight has no loader to detach; leave the verdict for
+            # `_load_plugin_skill`. Only reservations judged above get it: a
+            # later one belongs to a reinstall.
             self._plugin_skill_unload_pending.update(
                 skill_id for skill_id in gone
                 if skill_id in self._loading_plugin_skills)
@@ -1376,21 +1073,17 @@ class SkillManager(Thread):
         return removed
 
     def handle_uninstall_complete(self, message: Message) -> None:
-        """Unload the plugin skills an installer run just removed.
-
-        Args:
-            message: ``ovos.skills.uninstall.complete`` or ``ovos.pip.uninstall.complete``.
-        """
+        """Unload the plugin skills an uninstall.complete message removed."""
         removed = self._unload_undiscoverable_plugin_skills()
         if removed:
             LOG.info(f"Unloaded skills removed by the installer: {removed}")
 
     def is_alive(self, message: Optional[Message] = None) -> bool:
-        """Respond to is_alive status request."""
+        """True once the manager is alive."""
         return self.status.state >= ProcessState.ALIVE
 
     def is_all_loaded(self, message: Optional[Message] = None) -> bool:
-        """Respond to all_loaded status request."""
+        """True once the manager is ready."""
         return self.status.state == ProcessState.READY
 
     def send_skill_list(self, message: Optional[Message] = None) -> None:
@@ -1455,8 +1148,8 @@ class SkillManager(Thread):
             self.bus.emit(message.response({'error': f'failed: {err}'}))
 
     def stop(self) -> None:
-        """alias for shutdown (backwards compat)"""
-        return self.shutdown()
+        """Alias for `shutdown`."""
+        self.shutdown()
 
     def shutdown(self) -> None:
         """Tell the manager to shutdown."""
