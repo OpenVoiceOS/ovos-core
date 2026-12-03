@@ -104,7 +104,8 @@ def main(alive_hook=on_alive, started_hook=on_started, ready_hook=on_ready,
     LOG.info('Skills service shutdown complete!')
 
 
-if __name__ == "__main__":
+def cli():
+    """Console-script and ``python -m ovos_core`` entry point."""
     import argparse
 
     parser = argparse.ArgumentParser(description="Start the OpenVoiceOS Skill Manager")
@@ -127,3 +128,7 @@ if __name__ == "__main__":
          enable_intent_service=args.enable_intent_service,
          enable_installer=args.enable_installer,
          enable_event_scheduler=args.enable_event_scheduler)
+
+
+if __name__ == "__main__":
+    cli()
