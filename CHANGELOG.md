@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a3) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a2...3.7.10a3)
+
+**Merged pull requests:**
+
+- refactor: trim comments and small redundancies in intent service [\#1067](https://github.com/OpenVoiceOS/ovos-core/pull/1067) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a2) (2026-12-03)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a1...3.7.10a2)
@@ -344,10 +352,6 @@
 ## [3.4.3a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.4.3a1) (2026-09-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.4.2a1...3.4.3a1)
-
-**Merged pull requests:**
-
-- fix: manifest refuses registrations on reserved intent names [\#960](https://github.com/OpenVoiceOS/ovos-core/pull/960) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.4.2a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.4.2a1) (2026-09-07)
 
