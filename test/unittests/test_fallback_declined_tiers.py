@@ -1,15 +1,15 @@
-"""A fallback that answers the ping and then declines must not end the utterance.
+"""A fallback that answers the ping owns the utterance (FALLBACK-1 6.1, 6.2).
 
 Drives the real IntentService and the real FallbackService over a FakeBus with
-two fake fallback skills: ``declining`` (medium tier) says yes to the ping and
-then reports ``result: False`` from its handler; ``answering`` (low tier)
-would handle the utterance.
+two fake fallback skills: ``claiming`` (medium tier) says yes to the ping and
+then reports ``result`` from its handler; ``lower`` (low tier) must never be
+asked. ``result: False`` is a handler error: error sound, ``.error``, one
+``ovos.utterance.handled``.
 """
 import unittest
 from collections import defaultdict
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-import pytest
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import SessionManager
 from ovos_utils.fakebus import FakeBus
@@ -19,8 +19,8 @@ from ovos_core.intent_services.fallback_service import FallbackService
 from ovos_core.intent_services.manifest import IntentManifest
 from ovos_core.intent_services.service import IntentService
 
-DECLINING = "declining.test"  # medium tier (5, 90]
-ANSWERING = "answering.test"  # low tier (90, 101]
+CLAIMING = "claiming.test"  # medium tier (5, 90]
+LOWER = "lower.test"  # low tier (90, 101]
 
 
 def _make_service(bus, fallback) -> IntentService:
@@ -49,7 +49,7 @@ def _make_service(bus, fallback) -> IntentService:
     return svc
 
 
-class DeclinedFallbackTiers(unittest.TestCase):
+class ClaimedFallback(unittest.TestCase):
     def setUp(self):
         SessionManager.sessions.clear()
         SessionManager.reset_default_session()
@@ -58,15 +58,16 @@ class DeclinedFallbackTiers(unittest.TestCase):
         self.fallback = FallbackService(self.bus, config={})
         self.svc = _make_service(self.bus, self.fallback)
         self.requests = []
+        self.emitted = []
+        self.bus.on("message", lambda raw: self.emitted.append(Message.deserialize(raw)))
 
-        for skill_id, prio, accepts in ((DECLINING, 50, False),
-                                        (ANSWERING, 95, True)):
+    def _register(self, result):
+        for skill_id, prio, res in ((CLAIMING, 50, result), (LOWER, 95, True)):
             self.bus.emit(Message("ovos.skills.fallback.register",
                                   {"skill_id": skill_id, "priority": prio}))
-            self._fake_skill(skill_id, prio, accepts)
+            self._fake_skill(skill_id, prio, res)
 
-
-    def _fake_skill(self, skill_id, prio, accepts):
+    def _fake_skill(self, skill_id, prio, result):
         def on_ping(msg):
             start, stop = msg.data["range"]
             if start < prio <= stop:
@@ -75,25 +76,52 @@ class DeclinedFallbackTiers(unittest.TestCase):
                                          "can_handle": True}))
 
         def on_request(msg):
-            self.requests.append((skill_id, accepts))
+            self.requests.append(skill_id)
             self.bus.emit(msg.reply(
                 f"ovos.skills.fallback.{skill_id}.start", {}))
             self.bus.emit(msg.reply(
                 f"ovos.skills.fallback.{skill_id}.response",
-                {"result": accepts, "fallback_handler": skill_id}))
+                {"result": result, "fallback_handler": skill_id}))
 
         self.bus.on("ovos.skills.fallback.ping", on_ping)
         self.bus.on(f"ovos.skills.fallback.{skill_id}.request", on_request)
 
-    @pytest.mark.xfail(strict=True,
-                       reason="declined fallback ends the utterance; "
-                              "later tiers never run")
-    def test_later_tier_runs_after_a_decline(self):
-        msg = Message("recognizer_loop:utterance",
-                      {"utterances": ["hello world"], "lang": "en-US"})
-        self.svc.handle_utterance(msg)
-        ran = [skill_id for skill_id, _ in self.requests]
-        self.assertEqual(ran, [DECLINING, ANSWERING])
+    def _utter(self):
+        config = {"sounds": {"error": "snd/configured-error.wav"}}
+        with patch("ovos_core.intent_services.fallback_service.Configuration",
+                   return_value=config):
+            self.svc.handle_utterance(Message(
+                "recognizer_loop:utterance",
+                {"utterances": ["hello world"], "lang": "en-US"}))
+
+    def _topics(self, topic):
+        return [m for m in self.emitted if m.msg_type == topic]
+
+    def test_false_result_is_a_handler_error(self):
+        self._register(False)
+        self._utter()
+        self.assertEqual(self.requests, [CLAIMING])
+        sounds = self._topics("mycroft.audio.play_sound")
+        self.assertEqual([m.data for m in sounds],
+                         [{"uri": "snd/configured-error.wav"}])
+        errors = self._topics("mycroft.skill.handler.error")
+        self.assertEqual([m.data for m in errors], [{
+            "handler": f"{CLAIMING}.fallback",
+            "exception": repr(RuntimeError(
+                f"fallback skill {CLAIMING} failed after claiming the utterance"))}])
+        self.assertEqual(self._topics("mycroft.skill.handler.complete"), [])
+        self.assertEqual(len(self._topics("ovos.utterance.handled")), 1)
+
+    def test_true_result_completes_without_sound(self):
+        self._register(True)
+        self._utter()
+        self.assertEqual(self.requests, [CLAIMING])
+        self.assertEqual(self._topics("mycroft.audio.play_sound"), [])
+        completes = self._topics("mycroft.skill.handler.complete")
+        self.assertEqual([m.data for m in completes],
+                         [{"handler": f"{CLAIMING}.fallback"}])
+        self.assertEqual(self._topics("mycroft.skill.handler.error"), [])
+        self.assertEqual(len(self._topics("ovos.utterance.handled")), 1)
 
 
 if __name__ == "__main__":
