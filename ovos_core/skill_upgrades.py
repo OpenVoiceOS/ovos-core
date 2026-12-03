@@ -171,6 +171,11 @@ class UpgradeTracker:
         #: resolved file paths each distribution ships, filled by modules_of
         self._distribution_files: Dict[str, Set[str]] = {}
 
+    def set_baseline(self) -> None:
+        """Record the installed versions once, for the next installer run to compare with."""
+        if self._distribution_versions is None:
+            self._distribution_versions = installed_distributions()
+
     def modules_of(self, names: Set[str]) -> Dict[str, Set[str]]:
         """The top-level modules each named distribution installs, in one pass.
 

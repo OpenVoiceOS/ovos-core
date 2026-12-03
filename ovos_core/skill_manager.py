@@ -380,9 +380,8 @@ class SkillManager(Thread):
     def _load_untracked_plugin_skills(self, network: Optional[bool] = None,
                                       internet: Optional[bool] = None) -> List[str]:
         """Load every discoverable untracked plugin skill; returns the loaded ids in discovery order."""
-        if self._upgrades._distribution_versions is None:
-            # baseline for the next installer run; every startup path reaches here
-            self._upgrades._distribution_versions = skill_upgrades.installed_distributions()
+        # every startup path reaches here
+        self._upgrades.set_baseline()
         loaded: List[str] = []
         if network is None:
             network = self._network_event.is_set()
