@@ -576,14 +576,15 @@ class TestFallbackHandlerLifecycle(unittest.TestCase):
         self.assertEqual(starts[0].context.get("skill_id"), "skill_a")
 
     def test_skill_response_emits_handler_complete(self):
-        """A truthy fallback .response is re-emitted as handler.complete."""
+        """The skill's fallback .response is re-emitted as handler.complete,
+        regardless of the result bool."""
         svc, captured = self._service_with_capture()
         svc.handle_register_fallback(
             Message("ovos.skills.fallback.register", {"skill_id": "skill_a"}))
         captured.clear()
 
         svc.bus.emit(Message("ovos.skills.fallback.skill_a.response",
-                             {"result": True}))
+                             {"result": False}))
         completes = [m for m in captured
                      if m.msg_type == "mycroft.skill.handler.complete"]
         self.assertEqual(len(completes), 1)

@@ -1,10 +1,10 @@
-"""A fallback that answers the ping owns the utterance (FALLBACK-1 6.1, 6.2).
+"""A fallback handler that raises ends the dispatch with the error sound.
 
 Drives the real IntentService and the real FallbackService over a FakeBus with
 two fake fallback skills: ``claiming`` (medium tier) says yes to the ping and
-then reports ``result`` from its handler; ``lower`` (low tier) must never be
-asked. ``result: False`` is a handler error: error sound, ``.error``, one
-``ovos.utterance.handled``.
+then reports its ``.response`` payload; ``lower`` (low tier) must never be
+asked. Only an ``error`` field makes the response a handler error;
+``result: False`` alone completes the dispatch silently.
 """
 import unittest
 from collections import defaultdict
@@ -61,13 +61,13 @@ class ClaimedFallback(unittest.TestCase):
         self.emitted = []
         self.bus.on("message", lambda raw: self.emitted.append(Message.deserialize(raw)))
 
-    def _register(self, result):
-        for skill_id, prio, res in ((CLAIMING, 50, result), (LOWER, 95, True)):
+    def _register(self, response):
+        for skill_id, prio, resp in ((CLAIMING, 50, response), (LOWER, 95, {"result": True})):
             self.bus.emit(Message("ovos.skills.fallback.register",
                                   {"skill_id": skill_id, "priority": prio}))
-            self._fake_skill(skill_id, prio, res)
+            self._fake_skill(skill_id, prio, resp)
 
-    def _fake_skill(self, skill_id, prio, result):
+    def _fake_skill(self, skill_id, prio, response):
         def on_ping(msg):
             start, stop = msg.data["range"]
             if start < prio <= stop:
@@ -81,7 +81,7 @@ class ClaimedFallback(unittest.TestCase):
                 f"ovos.skills.fallback.{skill_id}.start", {}))
             self.bus.emit(msg.reply(
                 f"ovos.skills.fallback.{skill_id}.response",
-                {"result": result, "fallback_handler": skill_id}))
+                {**response, "fallback_handler": skill_id}))
 
         self.bus.on("ovos.skills.fallback.ping", on_ping)
         self.bus.on(f"ovos.skills.fallback.{skill_id}.request", on_request)
@@ -97,8 +97,8 @@ class ClaimedFallback(unittest.TestCase):
     def _topics(self, topic):
         return [m for m in self.emitted if m.msg_type == topic]
 
-    def test_false_result_is_a_handler_error(self):
-        self._register(False)
+    def test_error_field_is_a_handler_error(self):
+        self._register({"result": False, "error": "ValueError('boom')"})
         self._utter()
         self.assertEqual(self.requests, [CLAIMING])
         sounds = self._topics("mycroft.audio.play_sound")
@@ -107,13 +107,24 @@ class ClaimedFallback(unittest.TestCase):
         errors = self._topics("mycroft.skill.handler.error")
         self.assertEqual([m.data for m in errors], [{
             "handler": f"{CLAIMING}.fallback",
-            "exception": repr(RuntimeError(
-                f"fallback skill {CLAIMING} failed after claiming the utterance"))}])
+            "exception": repr(RuntimeError("ValueError('boom')"))}])
+        self.assertIn("ValueError('boom')", errors[0].data["exception"])
         self.assertEqual(self._topics("mycroft.skill.handler.complete"), [])
         self.assertEqual(len(self._topics("ovos.utterance.handled")), 1)
 
+    def test_false_result_without_error_completes_silently(self):
+        self._register({"result": False})
+        self._utter()
+        self.assertEqual(self.requests, [CLAIMING])
+        self.assertEqual(self._topics("mycroft.audio.play_sound"), [])
+        completes = self._topics("mycroft.skill.handler.complete")
+        self.assertEqual([m.data for m in completes],
+                         [{"handler": f"{CLAIMING}.fallback"}])
+        self.assertEqual(self._topics("mycroft.skill.handler.error"), [])
+        self.assertEqual(len(self._topics("ovos.utterance.handled")), 1)
+
     def test_true_result_completes_without_sound(self):
-        self._register(True)
+        self._register({"result": True})
         self._utter()
         self.assertEqual(self.requests, [CLAIMING])
         self.assertEqual(self._topics("mycroft.audio.play_sound"), [])

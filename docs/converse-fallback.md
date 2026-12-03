@@ -79,8 +79,8 @@ Fallback skills handle utterances that nothing else could match. They register w
 2. `FallbackService.match_high/medium/low()` filters registered fallbacks by priority range
 3. For each fallback skill (sorted by priority), emits a converse-style request
 4. The first skill that answers the ping with `can_handle: true` owns the utterance
-5. When that skill reports `result: False` on `ovos.skills.fallback.<skill_id>.response` (or its handler crashes), the dispatch ends with a handler error. The service plays the configured `sounds.error` sound, emits `mycroft.skill.handler.error` and `ovos.utterance.handled`, and no later fallback skill runs
-6. When the skill reports `result: True`, the dispatch completes with `mycroft.skill.handler.complete` and no sound
+5. When the handler raises, ovos-workshop adds an `error` field (the exception text) to the skill's fallback `.response` message. The service then plays the configured `sounds.error` sound, emits `mycroft.skill.handler.error` and `ovos.utterance.handled`, and no later fallback skill runs
+6. A response without `error` completes the dispatch with `mycroft.skill.handler.complete` and no sound, whatever `result` says. A skill that declines or speaks its own reply reports `result: False` this way
 
 ### Priority Ranges
 

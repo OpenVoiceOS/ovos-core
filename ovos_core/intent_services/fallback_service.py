@@ -99,17 +99,17 @@ class FallbackService(ConfidenceMatcherPipeline):
                              handler_name=f"{skill_id}.fallback").start()
 
         def _on_response(message: Message) -> None:
-            # FALLBACK-1 6.1/6.2: a skill that acked the ping owns the
-            # utterance, so ``result: False`` is a handler error: the user
-            # hears the error sound and no later fallback runs.
+            # Only a raised handler adds ``error``; ``result: False`` alone
+            # means the skill declined or spoke its own reply.
             lifecycle = HandlerLifecycle(self.bus, message, skill_id=skill_id,
                                          handler_name=f"{skill_id}.fallback")
-            if message.data.get("result"):
+            error = message.data.get("error")
+            if not error:
                 lifecycle.complete()
                 return
             sound = Configuration().get('sounds', {}).get('error', "snd/error.mp3")
             self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
-            lifecycle.error(RuntimeError(f"fallback skill {skill_id} failed after claiming the utterance"))
+            lifecycle.error(RuntimeError(error))
 
         self.bus.on(f"ovos.skills.fallback.{skill_id}.start", _on_start)
         self.bus.on(f"ovos.skills.fallback.{skill_id}.response", _on_response)
