@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.11a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a2) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a1...3.7.11a2)
+
+**Closed issues:**
+
+- Stop end-to-end tests fail at random in ovoscope [\#1036](https://github.com/OpenVoiceOS/ovos-core/issues/1036)
+
+**Merged pull requests:**
+
+- refactor: move plugin skill upgrade tracking to ovos\_core.skill\_upgrades [\#1073](https://github.com/OpenVoiceOS/ovos-core/pull/1073) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a1) (2026-12-03)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a4...3.7.11a1)
@@ -344,10 +356,6 @@
 ## [3.5.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.1a1) (2026-09-08)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.0a1...3.5.1a1)
-
-**Merged pull requests:**
-
-- fix: read each transformer stage's own config section [\#965](https://github.com/OpenVoiceOS/ovos-core/pull/965) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.5.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.0a1) (2026-09-08)
 
