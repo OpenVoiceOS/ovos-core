@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.10a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a4) (2026-12-03)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a3...3.7.10a4)
+
+**Merged pull requests:**
+
+- refactor: shorten comments and simplify small control flow in skill\_manager [\#1069](https://github.com/OpenVoiceOS/ovos-core/pull/1069) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.10a3) (2026-12-03)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.10a2...3.7.10a3)
@@ -463,15 +471,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
-
-## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
 
 ## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+
+## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
