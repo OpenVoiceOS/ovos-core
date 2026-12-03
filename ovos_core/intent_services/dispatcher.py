@@ -186,7 +186,8 @@ class IntentDispatcher:
 
     # -- terminal resolution ---------------------------------------------
     def _pop(self, sid: str, skill_id: Optional[str],
-             intent_name: Optional[str] = None) -> Optional[_InFlightDispatch]:
+             intent_name: Optional[str] = None,
+             utterance_id: Optional[str] = None) -> Optional[_InFlightDispatch]:
         """Pop the most-recent unresolved in-flight dispatch for this session
         whose ``skill_id`` matches (when known). LIFO so nested lifecycles
         resolve innermost-first (§6.5).
@@ -198,6 +199,11 @@ class IntentDispatcher:
         more precise knowledge of which dispatch it is concluding (e.g. a
         synthetic completion raised on behalf of a specific intent) can avoid
         resolving an unrelated in-flight entry for the same skill.
+
+        ``utterance_id`` restricts the match to the dispatch of that round.
+        A done-signal is forwarded from its own dispatch, so it carries the
+        dispatch's ``context["utterance_id"]``; this tells apart two open
+        dispatches of one skill.
 
         Callers MUST source this from ``message.data``, never
         ``message.context`` — context is forwarded/deep-copied down the
@@ -217,6 +223,9 @@ class IntentDispatcher:
                 if skill_id and entry.skill_id != skill_id:
                     continue
                 if intent_name and entry.intent_name != intent_name:
+                    continue
+                if utterance_id and \
+                        entry.dispatch_msg.context.get("utterance_id") != utterance_id:
                     continue
                 entry.resolved = True
                 stack.pop(i)
@@ -251,7 +260,14 @@ class IntentDispatcher:
             return None
         skill_id = message.context.get("skill_id")
         intent_name = message.data.get("intent_name")
-        return self._pop(sid, skill_id, intent_name)
+        utterance_id = None
+        if not intent_name:
+            utterance_id = message.context.get("utterance_id")
+            if utterance_id is None:
+                LOG.debug(f"done-signal {message.msg_type} of {skill_id} has "
+                          "no intent_name and no utterance_id; "
+                          "closing the newest dispatch of the skill")
+        return self._pop(sid, skill_id, intent_name, utterance_id)
 
     def _on_skill_complete(self, message: Message):
         """Framework done-signal -> ``complete`` (§8.1)."""
