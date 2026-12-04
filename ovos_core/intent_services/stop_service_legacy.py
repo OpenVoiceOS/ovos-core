@@ -56,11 +56,16 @@ class _LegacyStopBridge:
         self.service = service
         self.bus = service.bus
         self._warned = False
+        #: utterance_id -> (intent_name, skill_id) of a STOP-1 Match whose
+        #: legacy dispatch waits for the dispatcher to register its handler.
+        self._pending: Dict[str, tuple] = {}
         #: whether the bus's NamespaceTranslator already mirrors mycroft.stop /
         #: <skill_id>.stop for us — decided once, at construction, since the
         #: translator's config does not change over the bridge's lifetime.
         self._legacy_topics_already_bridged = self._detect_translator_bridging()
         self.bus.on(SpecMessage.INTENT_MATCHED.value, self._on_intent_matched)
+        self.bus.on(SpecMessage.INTENT_HANDLER_START.value, self._on_handler_start)
+        self.bus.on(SpecMessage.UTTERANCE_HANDLED.value, self._on_utterance_handled)
         self.bus.on("stop:global", self.handle_global_stop)
         self.bus.on("stop:skill", self.handle_skill_stop)
 
@@ -98,6 +103,23 @@ class _LegacyStopBridge:
         if not (message.data.get("pipeline_id") or "").startswith(self.service.pipeline_id):
             return
         intent_name = message.data.get("intent_name") or ""
+        utterance_id = message.context.get("utterance_id")
+        if utterance_id and (intent_name.endswith(":global_stop") or intent_name.endswith(":stop")):
+            self._pending[utterance_id] = (intent_name, message.data.get("skill_id"))
+
+    def _on_handler_start(self, message: Message) -> None:
+        """Re-emit the pre-spec dispatch once the dispatcher tracks the handler.
+
+        The legacy ``<skill_id>.stop`` handler reports its own done-signal.
+        Emitted from the §9.2 notification, that signal would arrive before
+        the dispatcher registered the ``<skill_id>:stop`` dispatch, so the
+        dispatch would stay in flight and take the done-signal of the
+        skill's running intent handler instead.
+        """
+        pending = self._pending.pop(message.context.get("utterance_id"), None)
+        if pending is None:
+            return
+        intent_name, skill_id = pending
         if not self._warned:
             self._warned = True
             LOG.warning(
@@ -105,13 +127,15 @@ class _LegacyStopBridge:
                 "backward compatibility; this bridge is removed in ovos-core "
                 f"{_LEGACY_BRIDGE_REMOVAL_VERSION}. Migrate skills to consume "
                 "'<skill_id>:stop' and 'ovos.stop' directly.")
+        self.bus.emit(self._forward_legacy(message, f"{self.LEGACY_SKILL_ID}.activate"))
         if intent_name.endswith(":global_stop"):
-            self.bus.emit(self._forward_legacy(message, f"{self.LEGACY_SKILL_ID}.activate"))
             self.bus.emit(self._forward_legacy(message, "stop:global"))
-        elif intent_name.endswith(":stop"):
-            skill_id = message.data.get("skill_id")
-            self.bus.emit(self._forward_legacy(message, f"{self.LEGACY_SKILL_ID}.activate"))
+        else:
             self.bus.emit(self._forward_legacy(message, "stop:skill", {"skill_id": skill_id}))
+
+    def _on_utterance_handled(self, message: Message) -> None:
+        """Drop the pending Match of a round that never dispatched it."""
+        self._pending.pop(message.context.get("utterance_id"), None)
 
     def handle_global_stop(self, message: Message) -> None:
         """Legacy ``stop:global`` handler — re-emits ``mycroft.stop`` ONLY when
@@ -138,5 +162,7 @@ class _LegacyStopBridge:
     def shutdown(self) -> None:
         """Remove the legacy bus listeners registered by this shim."""
         self.bus.remove(SpecMessage.INTENT_MATCHED.value, self._on_intent_matched)
+        self.bus.remove(SpecMessage.INTENT_HANDLER_START.value, self._on_handler_start)
+        self.bus.remove(SpecMessage.UTTERANCE_HANDLED.value, self._on_utterance_handled)
         self.bus.remove("stop:global", self.handle_global_stop)
         self.bus.remove("stop:skill", self.handle_skill_stop)

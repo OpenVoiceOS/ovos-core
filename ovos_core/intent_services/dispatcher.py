@@ -30,6 +30,11 @@ from ovos_spec_tools import SpecMessage
 from ovos_utils.fakebus import FakeBus
 from ovos_utils.log import LOG
 
+from ovos_core._metrics import (
+    HANDLER_DISPATCH_EMIT,
+    HANDLER_START_EMIT,
+    HANDLER_TIMEOUT_ARM,
+)
 from ovos_core.intent_services.working_session import raw_session_id
 
 #: default upper bound on handler execution before §8.3 timeout fires, seconds.
@@ -134,19 +139,22 @@ class IntentDispatcher:
             # already logged by raw_session_id; nothing safe to track this under
             return
         entry = _InFlightDispatch(skill_id, intent_name, dispatch_msg)
-        with self._lock:
-            self._in_flight.setdefault(sid, []).append(entry)
-            if self.timeout and self.timeout > 0:
-                entry.timer = threading.Timer(self.timeout, self._on_timeout,
-                                              args=(sid, entry))
-                entry.timer.daemon = True
-                entry.timer.start()
+        with HANDLER_TIMEOUT_ARM.measure():
+            with self._lock:
+                self._in_flight.setdefault(sid, []).append(entry)
+                if self.timeout and self.timeout > 0:
+                    entry.timer = threading.Timer(self.timeout, self._on_timeout,
+                                                  args=(sid, entry))
+                    entry.timer.daemon = True
+                    entry.timer.start()
 
         # §8.1: start immediately before invoking (dispatching) the handler
-        self._emit(SpecMessage.INTENT_HANDLER_START, dispatch_msg,
-                   {"skill_id": skill_id, "intent_name": intent_name})
+        with HANDLER_START_EMIT.measure():
+            self._emit(SpecMessage.INTENT_HANDLER_START, dispatch_msg,
+                       {"skill_id": skill_id, "intent_name": intent_name})
         # §7: the dispatch itself
-        self.bus.emit(dispatch_msg)
+        with HANDLER_DISPATCH_EMIT.measure():
+            self.bus.emit(dispatch_msg)
 
     # -- emission helpers ------------------------------------------------
     def _emit(self, topic, dispatch_msg: Message, data: dict):
@@ -178,7 +186,8 @@ class IntentDispatcher:
 
     # -- terminal resolution ---------------------------------------------
     def _pop(self, sid: str, skill_id: Optional[str],
-             intent_name: Optional[str] = None) -> Optional[_InFlightDispatch]:
+             intent_name: Optional[str] = None,
+             utterance_id: Optional[str] = None) -> Optional[_InFlightDispatch]:
         """Pop the most-recent unresolved in-flight dispatch for this session
         whose ``skill_id`` matches (when known). LIFO so nested lifecycles
         resolve innermost-first (§6.5).
@@ -190,6 +199,11 @@ class IntentDispatcher:
         more precise knowledge of which dispatch it is concluding (e.g. a
         synthetic completion raised on behalf of a specific intent) can avoid
         resolving an unrelated in-flight entry for the same skill.
+
+        ``utterance_id`` restricts the match to the dispatch of that round.
+        A done-signal is forwarded from its own dispatch, so it carries the
+        dispatch's ``context["utterance_id"]``; this tells apart two open
+        dispatches of one skill.
 
         Callers MUST source this from ``message.data``, never
         ``message.context`` — context is forwarded/deep-copied down the
@@ -209,6 +223,9 @@ class IntentDispatcher:
                 if skill_id and entry.skill_id != skill_id:
                     continue
                 if intent_name and entry.intent_name != intent_name:
+                    continue
+                if utterance_id and \
+                        entry.dispatch_msg.context.get("utterance_id") != utterance_id:
                     continue
                 entry.resolved = True
                 stack.pop(i)
@@ -243,7 +260,14 @@ class IntentDispatcher:
             return None
         skill_id = message.context.get("skill_id")
         intent_name = message.data.get("intent_name")
-        return self._pop(sid, skill_id, intent_name)
+        utterance_id = None
+        if not intent_name:
+            utterance_id = message.context.get("utterance_id")
+            if utterance_id is None:
+                LOG.debug(f"done-signal {message.msg_type} of {skill_id} has "
+                          "no intent_name and no utterance_id; "
+                          "closing the newest dispatch of the skill")
+        return self._pop(sid, skill_id, intent_name, utterance_id)
 
     def _on_skill_complete(self, message: Message):
         """Framework done-signal -> ``complete`` (§8.1)."""
