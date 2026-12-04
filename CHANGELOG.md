@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.11a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a3) (2026-12-04)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a2...3.7.11a3)
+
+**Merged pull requests:**
+
+- ci: check the alpha channel strictly and drop the unresolvable rows [\#974](https://github.com/OpenVoiceOS/ovos-core/pull/974) ([JarbasAl](https://github.com/JarbasAl))
+
 ## [3.7.11a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a2) (2026-12-03)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a1...3.7.11a2)
@@ -349,10 +357,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.1a1...3.5.2a1)
 
-**Merged pull requests:**
-
-- fix: report the enable/disable target substitution [\#969](https://github.com/OpenVoiceOS/ovos-core/pull/969) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [3.5.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.1a1) (2026-09-08)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.0a1...3.5.1a1)
@@ -483,15 +487,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
-
-## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
 
 ## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+
+## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
