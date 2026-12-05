@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.12a1) (2026-12-05)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a3...3.7.12a1)
+
+**Merged pull requests:**
+
+- fix\(session\): the resolver tags the utterance and stops writing session.lang [\#1017](https://github.com/OpenVoiceOS/ovos-core/pull/1017) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.11a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a3) (2026-12-04)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a2...3.7.11a3)
@@ -287,7 +295,6 @@
 **Merged pull requests:**
 
 - fix: raise ovoscope test-extra floor to 1.8.2a1 [\#985](https://github.com/OpenVoiceOS/ovos-core/pull/985) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- feat: manifest side of ovos.skills.list \(OVOS-INTENT-4 §8.6/§10.3\) [\#970](https://github.com/OpenVoiceOS/ovos-core/pull/970) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.5.6a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.6a3) (2026-09-16)
 
@@ -487,15 +494,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
-
-## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
 
 ## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+
+## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
