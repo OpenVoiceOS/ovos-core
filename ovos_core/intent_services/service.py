@@ -803,7 +803,7 @@ class IntentService:
 
         https://github.com/OpenVoiceOS/ovos-opendata-server
 
-        ``session_default`` tells a local match from a remote one and uploads no session id.
+        ``session_default`` says if the match ran in the ``default`` session. No session id is uploaded.
         """
         config = Configuration().get("open_data", {})
         endpoints: List[str] = config.get("intent_urls", [])  # eg. "http://localhost:8000/intents"

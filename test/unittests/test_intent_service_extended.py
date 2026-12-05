@@ -2358,8 +2358,6 @@ class TestUploadMatchData(unittest.TestCase):
         self.assertEqual(captured["core_version"], OVOS_VERSION_STR)
 
     def test_default_session_reported_true(self):
-        """A match from the "default" session is flagged so remote (HiveMind)
-        clients can be counted, by exclusion, without uploading any session id."""
         captured = self._post_payload(["adapt_high"], True)
         self.assertIs(captured["session_default"], True)
 
@@ -2367,14 +2365,12 @@ class TestUploadMatchData(unittest.TestCase):
         captured = self._post_payload(["adapt_high"], False)
         self.assertIs(captured["session_default"], False)
 
-    def test_top_level_open_data_gates_upload_on_match(self):
-        """The gate reads the top-level ``open_data`` block, the one the
-        uploader and the shipped mycroft.conf use."""
+    def _upload_on_match(self, session_id):
         url = "http://localhost:1/intents"
         cfg = {"open_data": {"intent_urls": [url]}}
         svc = _make_service()  # svc.config has no open_data
         svc.intent_dispatcher = MagicMock()
-        sess = Session("s")
+        sess = Session(session_id)
         match = _make_match(utterance="hello")
         msg = Message("recognizer_loop:utterance",
                       data={"utterances": ["hello"]},
@@ -2397,7 +2393,19 @@ class TestUploadMatchData(unittest.TestCase):
                       return_value=MagicMock(status_code=200)) as post:
             svc.handle_utterance(msg)
         post.assert_called_once()
-        self.assertEqual(post.call_args.args[0], url)
+        return post.call_args
+
+    def test_top_level_open_data_gates_upload_on_match(self):
+        """The gate reads the top-level ``open_data`` block, the one the
+        uploader and the shipped mycroft.conf use."""
+        call = self._upload_on_match("s")
+        self.assertEqual(call.args[0], "http://localhost:1/intents")
+
+    def test_a_match_reports_its_session_kind(self):
+        self.assertIs(
+            self._upload_on_match("default").kwargs["data"]["session_default"], True)
+        self.assertIs(
+            self._upload_on_match("s").kwargs["data"]["session_default"], False)
 
 
 if __name__ == "__main__":
