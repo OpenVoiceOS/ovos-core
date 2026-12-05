@@ -482,19 +482,16 @@ class IntentService:
         """
         lang = standardize_lang(lang)
         sess = SessionManager.fold_inbound(message)
+        # SESSION-1 §3.2.7: the resolved tag travels with the utterance and
+        # resolution does not write session.lang (§3.2.1: stable across the
+        # session). A write here made one detected language stick for the
+        # default session in every process.
+        message.data["lang"] = lang
         if sess.is_default:
-            updated = False
             if sess.expired():
                 sess = SessionManager.reset_default_session()
-                updated = True
-            if lang != sess.lang:
-                sess.lang = lang
-                updated = True
-            if updated:
                 SessionManager.update(sess)
                 SessionManager.sync(message)
-        else:
-            sess.lang = lang
         sess.touch()
         return sess
 
@@ -757,7 +754,7 @@ class IntentService:
                 sess.add_converse_handler(match.skill_id)
 
             # CONTEXT-1 §7: fill unfilled slots from live context
-            self._apply_context_slots(match, sess, reply)
+            self._apply_context_slots(match, sess, reply, lang)
 
             # CONTEXT-1 §4.2: decrement before dispatch
             sess = self._apply_post_match_decay(sess, pre_match_entries or {})
@@ -1031,11 +1028,11 @@ class IntentService:
         self.bus.emit(message.reply(SpecMessage.INTENT_UNMATCHED, message.data))
         self.bus.emit(message.reply(SpecMessage.UTTERANCE_HANDLED))
 
-    def _apply_context_slots(self, match: IntentHandlerMatch, sess: Session, reply: Message) -> None:
+    def _apply_context_slots(self, match: IntentHandlerMatch, sess: Session, reply: Message, lang: str) -> None:
         """CONTEXT-1 §7: fill unfilled slots of ``reply.data`` from ``sess.intent_context``,
         for engines that do not implement §7 themselves."""
         supplied = self._context_supplied_slots(
-            match, sess.session_id, sess.lang, sess.intent_context)
+            match, sess.session_id, lang, sess.intent_context)
         for key, value in supplied.items():
             reply.data[key] = value
         if supplied:
