@@ -12,14 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""§7/§8 handler-lifecycle trio — dispatcher.
+"""PIPELINE-1 §7 dispatch and §8 handler lifecycle.
 
 Emits ``ovos.intent.handler.start`` before each ``<skill_id>:<intent_name>``
-dispatch and exactly one terminal (``complete``/``error``/timeout) after. The
-framework done-signal (``mycroft.skill.handler.complete``/``.error``) is consumed
-as the completion hint. A §8.3 timeout backstops every dispatch. The §9.5
-``ovos.utterance.handled`` end-marker is NOT this class's concern — the
-orchestrator's ``on_terminal`` callback is invoked after each §8 terminal.
+dispatch and exactly one terminal (``complete``/``error``/timeout) after it.
+The framework done-signal (``mycroft.skill.handler.complete``/``.error``) is
+the completion hint. The §9.5 end-marker belongs to the orchestrator, which
+``on_terminal`` calls after each terminal.
 """
 import threading
 from typing import Callable, Dict, List, Optional, Union
@@ -57,16 +56,7 @@ class _InFlightDispatch:
 
 
 class IntentDispatcher:
-    """Owns the PIPELINE-1 §7 dispatch + §8 handler-lifecycle trio.
-
-    Emits ``ovos.intent.handler.start`` before the ``<skill_id>:<intent_name>``
-    dispatch and exactly one terminal (``complete``/``error``/timeout) after. The
-    surrounding §6.1 orchestration — the §9.2 ``ovos.intent.matched`` notification,
-    skill activation, session update — lives in
-    ``IntentService._dispatch_match``, which hands a built dispatch Message to
-    :meth:`dispatch`. This class wires its own bus observers for the framework
-    done-signals (``mycroft.skill.handler.complete``/``.error``).
-    """
+    """Emits each dispatch and tracks it until its one §8 terminal."""
 
     def __init__(self, bus: Union[MessageBusClient, FakeBus],
                  timeout: Optional[float] = DEFAULT_HANDLER_TIMEOUT,
@@ -74,22 +64,12 @@ class IntentDispatcher:
                  on_done_signal: Optional[Callable[[Message, Message], None]] = None):
         self.bus = bus
         self.timeout = timeout
-        # Called with (done-signal Message, dispatch Message) before the §8
-        # terminal is emitted. The done-signal is forwarded from the handler's
-        # own copy of the dispatch, so its session carries whatever the handler
-        # wrote; OVOS-SESSION-2 §2.6 has the orchestrator sync the round's
-        # working session with those writes at this point, so that the terminal
-        # and everything after it carry the synced session. Which fields sync
-        # and how is session semantics and belongs to the orchestrator, not
-        # here. There is no handler session on the §8.3 timeout path — the
-        # handler never reported — so this is not called for it.
+        # Called with (done-signal, dispatch) before the §8 terminal, so the
+        # orchestrator can sync the handler's session writes (SESSION-2 §2.6).
+        # Not called on the §8.3 timeout: the handler never reported.
         self.on_done_signal = on_done_signal
-        # Called synchronously with the dispatch Message immediately AFTER each §8
-        # terminal (complete/error/timeout) is emitted, so the orchestrator can emit
-        # its §9.5 ovos.utterance.handled end-marker. Doing this in the same step
-        # (rather than via a separate bus subscription) guarantees the terminal is
-        # observed before the end-marker — otherwise a consumer subscribed to the
-        # terminal could emit the end-marker before the terminal is recorded.
+        # Called with the dispatch right after each §8 terminal is emitted, so
+        # the §9.5 end-marker can never precede the terminal.
         self.on_terminal = on_terminal
         # session_id -> stack of _InFlightDispatch (LIFO for nested lifecycles)
         self._in_flight: Dict[str, List[_InFlightDispatch]] = {}
@@ -116,17 +96,11 @@ class IntentDispatcher:
     def dispatch(self, dispatch_msg: Message,
                  skill_id: Optional[str] = None,
                  intent_name: Optional[str] = None):
-        """Dispatch a matched intent and own its §8 handler-lifecycle trio.
-
-        Emits ``ovos.intent.handler.start`` (§8.1), the dispatch on
-        ``<skill_id>:<intent_name>`` (§7), then exactly one terminal
-        (``complete``/``error``/timeout) once the handler reports. The dispatch goes
-        out asynchronously — this call does NOT block. The orchestrator reacts to the
-        §8 terminal to emit its §9.5 ``ovos.utterance.handled`` end-marker.
+        """Emit ``ovos.intent.handler.start`` (§8.1) and the dispatch (§7); does not block.
 
         ``skill_id``/``intent_name`` default to the two halves of the dispatch
-        topic; the orchestrator passes them explicitly from its own ``Match`` so
-        they never come from the skill.
+        topic. The orchestrator passes them from its own ``Match``, so they
+        never come from the skill.
         """
         topic = dispatch_msg.msg_type
         if skill_id is None:
@@ -150,24 +124,17 @@ class IntentDispatcher:
 
         # §8.1: start immediately before invoking (dispatching) the handler
         with HANDLER_START_EMIT.measure():
-            self._emit(SpecMessage.INTENT_HANDLER_START, dispatch_msg,
-                       {"skill_id": skill_id, "intent_name": intent_name})
+            self.bus.emit(dispatch_msg.forward(
+                SpecMessage.INTENT_HANDLER_START,
+                {"skill_id": skill_id, "intent_name": intent_name}))
         # §7: the dispatch itself
         with HANDLER_DISPATCH_EMIT.measure():
             self.bus.emit(dispatch_msg)
 
-    # -- emission helpers ------------------------------------------------
-    def _emit(self, topic, dispatch_msg: Message, data: dict):
-        """Emit a Message forwarded from the dispatch (§6.1 / §8 — context, incl.
-        session, preserved unchanged via MSG-1 §5.1 ``forward``)."""
-        self.bus.emit(dispatch_msg.forward(topic, data))
-
     def _sync_handler_session(self, done_msg: Message, dispatch_msg: Message):
-        """Hand the done-signal to the orchestrator's §2.6 completion sync.
+        """Run the orchestrator's §2.6 completion sync before the §8 terminal.
 
-        Runs before the §8 terminal is emitted so the terminal — and the §9.5
-        end-marker after it — carry the synced session. A sync that raises is a
-        bug in the orchestrator's callback, not a reason to lose the terminal.
+        A sync that raises must not lose the terminal.
         """
         if self.on_done_signal is None:
             return
@@ -178,9 +145,7 @@ class IntentDispatcher:
                           "emitting the terminal with the dispatch session")
 
     def _notify_terminal(self, dispatch_msg: Message):
-        """Tell the orchestrator a §8 terminal just fired so it can emit its §9.5
-        end-marker. Called after the terminal is on the bus, so the terminal is
-        always observed before the end-marker."""
+        """Tell the orchestrator that a §8 terminal is on the bus."""
         if self.on_terminal is not None:
             self.on_terminal(dispatch_msg)
 
@@ -188,29 +153,17 @@ class IntentDispatcher:
     def _pop(self, sid: str, skill_id: Optional[str],
              intent_name: Optional[str] = None,
              utterance_id: Optional[str] = None) -> Optional[_InFlightDispatch]:
-        """Pop the most-recent unresolved in-flight dispatch for this session
-        whose ``skill_id`` matches (when known). LIFO so nested lifecycles
-        resolve innermost-first (§6.5).
+        """Pop the newest unresolved dispatch of this session that matches.
 
-        ``intent_name``, when supplied by the caller, additionally restricts
-        the match to that specific intent — the framework done-signal
-        normally carries only ``skill_id`` (a real skill has at most one
-        handler running, so that alone is unambiguous), but a caller with
-        more precise knowledge of which dispatch it is concluding (e.g. a
-        synthetic completion raised on behalf of a specific intent) can avoid
-        resolving an unrelated in-flight entry for the same skill.
+        LIFO, so nested lifecycles resolve innermost-first (§6.5). ``intent_name``
+        and ``utterance_id`` narrow the match when the caller knows them. A
+        done-signal carries the ``utterance_id`` of its own dispatch, which
+        tells apart two open dispatches of one skill.
 
-        ``utterance_id`` restricts the match to the dispatch of that round.
-        A done-signal is forwarded from its own dispatch, so it carries the
-        dispatch's ``context["utterance_id"]``; this tells apart two open
-        dispatches of one skill.
-
-        Callers MUST source this from ``message.data``, never
-        ``message.context`` — context is forwarded/deep-copied down the
-        entire dispatch chain from the ORIGINATING client utterance, so a
-        client-supplied ``context["intent_name"]`` would silently mismatch
-        every real handler's own completion signal for that dispatch (see
-        ``_on_skill_complete``/``_on_skill_error``).
+        Callers take ``intent_name`` from ``message.data``, never from
+        ``message.context``: context is forwarded from the client utterance, so
+        a client-supplied ``context["intent_name"]`` would mismatch every
+        completion signal.
         """
         with self._lock:
             stack = self._in_flight.get(sid)
@@ -239,15 +192,9 @@ class IntentDispatcher:
     def _resolve_entry(self, message: Message) -> Optional[_InFlightDispatch]:
         """Find the in-flight entry a framework done-signal concludes.
 
-        A malformed session carrier on the done-signal (§2.5) gives no
-        trustworthy session id to key the lookup on. With multiple rounds for
-        the same skill/intent in flight across different sessions,
-        ``skill_id``/``intent_name`` alone cannot tell which session's entry
-        the signal actually belongs to — guessing risks popping the wrong
-        session's entry and misrouting its terminal (§2.5: never fabricate an
-        identity). So this drops the signal instead: every in-flight entry is
-        left untouched and resolves through its own correct done-signal or
-        the §8.3 timeout.
+        A done-signal with a malformed session carrier (SESSION-1 §2.5) is
+        dropped: ``skill_id`` alone cannot tell which session's entry it
+        closes. That entry resolves on its own done-signal or the §8.3 timeout.
         """
         sid = raw_session_id(message)
         if sid is None:
@@ -276,8 +223,9 @@ class IntentDispatcher:
             return
         self._sync_handler_session(message, entry.dispatch_msg)
         try:
-            self._emit(SpecMessage.INTENT_HANDLER_COMPLETE, entry.dispatch_msg,
-                       {"skill_id": entry.skill_id, "intent_name": entry.intent_name})
+            self.bus.emit(entry.dispatch_msg.forward(
+                SpecMessage.INTENT_HANDLER_COMPLETE,
+                {"skill_id": entry.skill_id, "intent_name": entry.intent_name}))
         finally:
             self._notify_terminal(entry.dispatch_msg)
 
@@ -291,10 +239,11 @@ class IntentDispatcher:
                      or message.data.get("error")
                      or "handler raised an exception")
         try:
-            self._emit(SpecMessage.INTENT_HANDLER_ERROR, entry.dispatch_msg,
-                       {"skill_id": entry.skill_id,
-                        "intent_name": entry.intent_name,
-                        "exception": str(exception)})
+            self.bus.emit(entry.dispatch_msg.forward(
+                SpecMessage.INTENT_HANDLER_ERROR,
+                {"skill_id": entry.skill_id,
+                 "intent_name": entry.intent_name,
+                 "exception": str(exception)}))
         finally:
             self._notify_terminal(entry.dispatch_msg)
 
@@ -313,9 +262,10 @@ class IntentDispatcher:
         LOG.warning(f"handler timeout for {entry.skill_id}:{entry.intent_name} "
                     f"after {self.timeout}s; emitting ovos.intent.handler.error")
         try:
-            self._emit(SpecMessage.INTENT_HANDLER_ERROR, entry.dispatch_msg,
-                       {"skill_id": entry.skill_id,
-                        "intent_name": entry.intent_name,
-                        "exception": f"handler timed out after {self.timeout} seconds"})
+            self.bus.emit(entry.dispatch_msg.forward(
+                SpecMessage.INTENT_HANDLER_ERROR,
+                {"skill_id": entry.skill_id,
+                 "intent_name": entry.intent_name,
+                 "exception": f"handler timed out after {self.timeout} seconds"}))
         finally:
             self._notify_terminal(entry.dispatch_msg)

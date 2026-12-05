@@ -361,28 +361,11 @@ class SkillsStore:
             cpkgs = ["ovos-core", "ovos-utils", "ovos-plugin-manager",
                      "ovos-config", "ovos-bus-client", "ovos-workshop"]
 
-        # The name used to be taken by splitting on the version operators
-        # alone, which left everything else on the line attached to it. That
-        # under-protects, which is the dangerous direction: "  ovos-core==1.0"
-        # yielded "  ovos-core", "ovos-core[extra]==1.0" yielded
-        # "ovos-core[extra]", and a line carrying an environment marker was cut
-        # at the marker's own "<". None of those equal "ovos-core", so a pin
-        # written any of those perfectly ordinary ways protected nothing and
-        # the package it named could be uninstalled over the bus.
-        #
-        # Reading the line properly also keeps comments, blank lines and pip
-        # options out of the set, so the refusal below can name the package it
-        # refused instead of printing the whole file.
-        # Each requested entry is forwarded to pip/uv on its own command line,
-        # and both read it as a requirement, not a name: "ovos-core>=0",
-        # "ovos-core[extra]", "ovos-core ; python_version>'3'", "ovos-core @
-        # <url>", a wheel path and " ovos-core" all uninstall ovos-core. The
-        # guard below compares the canonicalized string, which for any of
-        # those is not "ovos-core", so it waved them through. An option ("-r
-        # evil.txt", "--index-url ...") is read as an option the same way.
-        # Uninstalling takes a name, so refuse anything that is not exactly
-        # one: then the string checked is the string pip/uv act on, and there
-        # is no second reading of a requirement here to drift from theirs.
+        # pip/uv read each entry as a requirement, not a name: "ovos-core>=0",
+        # "ovos-core[extra]", "ovos-core @ <url>", a wheel path or an option
+        # such as "-r file" all act on ovos-core but differ from its canonical
+        # name. Accept only bare names, so the string checked below is the
+        # string pip/uv act on.
         not_names = [p for p in packages
                      if not isinstance(p, str) or not _BARE_NAME.fullmatch(p)]
         if not_names:

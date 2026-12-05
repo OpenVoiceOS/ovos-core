@@ -451,15 +451,11 @@ class IntentService:
             for pipeline_id in session.blacklisted_pipelines or []
         }
 
-        def is_blacklisted(matcher_id: str) -> bool:
-            normalized = _PIPELINE_MIGRATION_MAP.get(matcher_id, matcher_id)
-            plugin_id = _PIPELINE_RE.sub('', normalized)
-            return plugin_id in blacklisted
-
         requested = []
         skipped = []
         for p in session.pipeline:
-            (skipped if is_blacklisted(p) else requested).append(p)
+            plugin_id = _PIPELINE_RE.sub('', _PIPELINE_MIGRATION_MAP.get(p, p))
+            (skipped if plugin_id in blacklisted else requested).append(p)
         if skipped:
             LOG.debug(f"Session '{session.session_id}' blacklisted "
                       f"pipelines skipped: {skipped}")
@@ -482,16 +478,13 @@ class IntentService:
         """
         lang = standardize_lang(lang)
         sess = SessionManager.fold_inbound(message)
-        # SESSION-1 §3.2.7: the resolved tag travels with the utterance and
-        # resolution does not write session.lang (§3.2.1: stable across the
-        # session). A write here made one detected language stick for the
-        # default session in every process.
+        # SESSION-1 §3.2.7: the resolved tag travels with the utterance;
+        # session.lang stays as it is (§3.2.1: stable across the session)
         message.data["lang"] = lang
-        if sess.is_default:
-            if sess.expired():
-                sess = SessionManager.reset_default_session()
-                SessionManager.update(sess)
-                SessionManager.sync(message)
+        if sess.is_default and sess.expired():
+            sess = SessionManager.reset_default_session()
+            SessionManager.update(sess)
+            SessionManager.sync(message)
         sess.touch()
         return sess
 
@@ -610,9 +603,11 @@ class IntentService:
         intent_name = match.match_type.split(":", 1)[-1]
         requires, _ = self.intent_manifest.get_context_requirements(
             session_id, match.skill_id, intent_name, lang)
+        if not requires:
+            return {}
         slot_names = self.intent_manifest.get_slot_names(
             session_id, match.skill_id, intent_name, lang)
-        if not requires or not slot_names:
+        if not slot_names:
             return {}
         # judge "filled" on match_data: reply.data has framework fields that could collide
         return context_supplied_slots(
@@ -950,12 +945,12 @@ class IntentService:
             self._deactivations[sess.session_id] = []
             with INTENT_PIPELINE_BUILD.measure():
                 pipeline_matchers = self.get_pipeline(session=sess)
+            langs = [lang]
+            if self.config.get("multilingual_matching"):
+                # try the other enabled languages if the main one fails
+                langs += [candidate for candidate in get_valid_languages()
+                          if candidate != lang]
             for pipeline, match_func in pipeline_matchers:
-                langs = [lang]
-                if self.config.get("multilingual_matching"):
-                    # try the other enabled languages if the main one fails
-                    langs += [candidate for candidate in get_valid_languages()
-                              if candidate != lang]
                 for intent_lang in langs:
                     try:
                         # time the bounded call, not the plugin call: timeouts and declines are real latency

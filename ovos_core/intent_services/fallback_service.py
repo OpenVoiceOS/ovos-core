@@ -46,17 +46,11 @@ class FallbackService(ConfidenceMatcherPipeline):
         config = config if config is not None else Configuration().get("skills", {}).get("fallbacks", {})
         super().__init__(bus, config)
         self.registered_fallbacks: Dict[str, int] = {}  # skill_id: priority
-        # FALLBACK-1 3.4: registration is session-scoped. ``registered_fallbacks``
-        # is the "default" scope every session inherits (INTENT-4 11.2); this
-        # holds the per-session extensions, keyed by the registering Message's
-        # ``context.session.session_id``, and a session sees the two merged.
+        # FALLBACK-1 3.4: per-session registrations, keyed by session id. A session
+        # sees them merged over ``registered_fallbacks`` (the default scope).
         self._session_fallbacks: Dict[str, Dict[str, int]] = {}
-        # ``registered_fallbacks`` is mutated from the bus handler threads
-        # that serve ovos.skills.fallback.register/deregister while a match
-        # is iterating it. Every read below therefore takes a snapshot under
-        # this lock rather than iterating the live dict: a skill loading or
-        # unloading mid-round otherwise raises "dictionary changed size
-        # during iteration" out of the pipeline.
+        # bus handler threads change the registry while a match reads it, so
+        # every read takes a snapshot under this lock
         self._registry_lock = threading.Lock()
         # skill_id -> (start_handler, response_handler) wired for the
         # done-signal translation, so they can be removed on deregister
@@ -69,16 +63,11 @@ class FallbackService(ConfidenceMatcherPipeline):
     def _registration_session(message: Message) -> str:
         """FALLBACK-1 10: key by ``context.session.session_id``, never by a
         ``session_id`` in ``Message.data``."""
-        session = (message.context or {}).get("session") or {}
+        session = message.context.get("session") or {}
         return session.get("session_id") or "default"
 
     def _fallback_registry_snapshot(self, session_id: str = "default") -> Dict[str, int]:
-        """The pool one session sees: the shared scope, then its own.
-
-        A session inherits "default" and extends it, so a skill registered
-        under a specific session is invisible to every other session. The
-        session's own entry wins where both scopes name the same skill.
-        """
+        """The registry one session sees: the default scope, then its own entries on top."""
         with self._registry_lock:
             pool = dict(self.registered_fallbacks)
             if session_id != "default":
@@ -136,11 +125,8 @@ class FallbackService(ConfidenceMatcherPipeline):
             new_priority = priority_overrides.get(skill_id)
             LOG.info(f"forcing {skill_id} fallback priority from {priority} to {new_priority}")
             priority = new_priority
-        # One critical section for the entry AND its lifecycle wiring. Split,
-        # a deregistration landing between them leaves callbacks wired for a
-        # skill that is no longer registered, and two concurrent
-        # registrations both pass _wire_lifecycle's membership check and wire
-        # the same skill twice.
+        # one critical section for the entry and its lifecycle wiring, or a
+        # concurrent (de)registration leaves the wiring out of step with the registry
         session_id = self._registration_session(message)
         with self._registry_lock:
             if session_id == "default":
@@ -174,17 +160,7 @@ class FallbackService(ConfidenceMatcherPipeline):
                 self._unwire_lifecycle(skill_id)
 
     def _fallback_allowed(self, skill_id: str) -> bool:
-        """Checks if a skill_id is allowed to fallback
-
-        - is the skill blacklisted from fallback
-        - is fallback configured to only allow specific skills
-
-        Args:
-            skill_id (str): identifier of skill that wants to fallback.
-
-        Returns:
-            permitted (bool): True if skill can fallback
-        """
+        """Whether the fallback mode (blacklist or whitelist) lets ``skill_id`` handle fallbacks."""
         opmode = self.config.get("fallback_mode", FallbackMode.ACCEPT_ALL)
         if opmode == FallbackMode.BLACKLIST and skill_id in \
                 self.config.get("fallback_blacklist", []):
@@ -197,15 +173,10 @@ class FallbackService(ConfidenceMatcherPipeline):
     def _collect_fallback_skills(self, message: Message,
                                  fb_range: Optional[FallbackRange] = None,
                                  registry: Optional[Dict[str, int]] = None) -> List[str]:
-        """use the messagebus api to determine which skills have registered fallback handlers
+        """Ping the fallback skills in ``fb_range``; returns the ones that want the utterance.
 
-        Individual skills respond to this request via the `can_answer` method
-
-        ``registry`` is the round's registry snapshot. Selection has to score
-        against the same one this poll filtered by range -- re-reading it
-        would let a skill re-registered at a new priority mid-round be
-        selected on an acknowledgement it gave while it was still in range.
-        Omitted, the poll takes its own.
+        ``registry`` is the round's snapshot. The caller scores against the
+        same one, so a skill that re-registers mid-round keeps its old priority.
         """
         if fb_range is None:
             fb_range = FallbackRange(0, 100)
@@ -213,11 +184,7 @@ class FallbackService(ConfidenceMatcherPipeline):
         fallback_skills = []  # skill_ids that want to handle fallback
 
         sess = SessionManager.get(message)
-        if sess is None:
-            return fallback_skills
-        # one snapshot for the whole round: the ping list, the "everyone
-        # answered" wait below and the range filter must all agree on which
-        # skills this round is polling, even if a skill (de)registers midway.
+        # one snapshot for the whole round, even if a skill (de)registers midway
         if registry is None:
             registry = self._fallback_registry_snapshot(sess.session_id)
         # filter skills outside the fallback_range
@@ -226,21 +193,16 @@ class FallbackService(ConfidenceMatcherPipeline):
                     and s not in (sess.blacklisted_skills or [])]
         skill_ids += [s for s in registry if s not in in_range]
 
-        # OVOS-CONVERSE-1 §4.2 round correlation: the round IS the utterance
-        # lifecycle, named by context.utterance_id (OVOS-PIPELINE-1 §9.1.1).
-        # The ping carries it by `forward` derivation and the pong carries it
-        # back by `reply` derivation — no skill-side action.
+        # the round is named by context.utterance_id (OVOS-PIPELINE-1 §9.1.1),
+        # which the ping and the pong both carry
         round_uid = message.context.get("utterance_id")
         round_session_id = sess.session_id
 
         def handle_ack(msg):
             skill_id = msg.data["skill_id"]
 
-            # A pong that cannot prove which question it answers never decides a
-            # round: discard pongs from an earlier (or foreign) lifecycle, or
-            # from a foreign session. When the round itself is unnamed the
-            # guard stands down, so a V0 caller that never entered through the
-            # orchestrator behaves as before.
+            # discard a pong from another lifecycle or session; an unnamed round
+            # (a caller that did not enter through the orchestrator) accepts every lifecycle
             if round_uid is not None and \
                     msg.context.get("utterance_id") != round_uid:
                 LOG.debug(f"discarding stale fallback pong from '{skill_id}': "
@@ -284,18 +246,7 @@ class FallbackService(ConfidenceMatcherPipeline):
 
     def _fallback_range(self, utterances: List[str], lang: str,
                         message: Message, fb_range: FallbackRange) -> Optional[IntentHandlerMatch]:
-        """Send fallback request for a specified priority range.
-
-        Args:
-            utterances (list): List of tuples,
-                               utterances and normalized version
-            lang (str): Langauge code
-            message: Message for session context
-            fb_range (FallbackRange): fallback order start and stop.
-
-        Returns:
-            PipelineMatch or None
-        """
+        """Return a Match for the best fallback skill registered in ``fb_range``, or None."""
         lang = standardize_lang(lang)
         # we call flatten in case someone is sending the old style list of tuples
         utterances = flatten_list(utterances)
@@ -303,11 +254,7 @@ class FallbackService(ConfidenceMatcherPipeline):
         message.data["lang"] = lang
 
         sess = SessionManager.get(message)
-        if sess is None:
-            return None
-        # new style bus api
-        # taken BEFORE the poll and handed to it, so the range filter that
-        # decided who to ping and the scoring below read the same registry
+        # taken before the poll, so the ping filter and the scoring read the same registry
         registry = self._fallback_registry_snapshot(sess.session_id)
         available_skills = self._collect_fallback_skills(message, fb_range,
                                                          registry=registry)
@@ -327,11 +274,7 @@ class FallbackService(ConfidenceMatcherPipeline):
                                 "utterances": utterances,
                                 "lang": lang},
                     utterance=utterances[0],
-                    # OVOS-PIPELINE-1 §7.3: `fallback` PUSHES onto
-                    # `active_handlers` -- "the dispatch *is* its activation".
-                    # The push is keyed on `Match.skill_id` (§7.1), so without
-                    # it the handler stays invisible to OVOS-STOP-1's cascade
-                    # and ineligible for a converse follow-up.
+                    # OVOS-PIPELINE-1 §7.3: the activation push is keyed on Match.skill_id (§7.1)
                     skill_id=skill_id,
                     updated_session=sess
                 )

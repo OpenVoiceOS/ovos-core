@@ -15,17 +15,12 @@ from ovos_utils.log import LOG
 
 
 def _stage_config(config: Optional[dict], section: str) -> dict:
-    """The configuration for one transformer stage.
+    """The configuration of one transformer stage.
 
-    The plugin manager accepts either a whole core configuration or the
-    stage's own section, and when a whole configuration does not carry the
-    section it cannot tell the two apart: every top-level key then reads as
-    an enabled plugin, and the loader warns once per key that the plugin is
-    not installed. Reading the section here keeps a stage that configures
-    itself from the deployment off that path.
-
-    An explicit ``config`` is returned untouched, because a caller that
-    supplies one has already named the mapping it wants used.
+    The plugin manager accepts a whole core configuration or the stage's own
+    section. Given a whole configuration without the section, it reads every
+    top-level key as a plugin name and warns for each. An explicit ``config``
+    is returned as it is.
     """
     if config is not None:
         return config
