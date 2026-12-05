@@ -88,7 +88,7 @@ and provides the §6/§6.1 gating + §7 slot-fill as an orchestrator backstop
 
 ## Open Data / Metrics Upload
 
-If `open_data.intent_urls` is configured, intent match results (utterance, intent type, lang, match data, session pipeline, core version, and whether the session is the `default` one) are `POST`ed to each URL in a background thread. This is opt-in and has no default server.
+If `open_data.intent_urls` is configured, intent match results (utterance, intent type, lang, match data, session pipeline, core version, and `session_default`, whether the session is the `default` one) are `POST`ed to each URL in a background thread. The `session_default` value is only an estimate of local use, because a client that sends no session ID also counts as `default`. This is opt-in and has no default server.
 
 ## Bus Events Handled
 

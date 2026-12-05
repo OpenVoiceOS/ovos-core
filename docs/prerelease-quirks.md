@@ -40,7 +40,7 @@ A listener that waits for `mycroft.stop` or `<skill_id>.stop` still gets them. `
 ## Metrics and telemetry
 
 - The latency histograms are off by default. `OVOS_METRICS_ENABLED=true` turns them on. See [performance-metrics.md](performance-metrics.md).
-- When `open_data.intent_urls` is set, the intent upload also sends `pipeline` (the matcher IDs of the session, joined with `|`), `core_version` and `session_default`. `session_default` tells if the match ran in the `default` session. A local client usually uses that session and a remote client usually does not, so the field is only an estimate of local and remote use. No session ID is sent. A collector that refuses unknown keys must accept these three.
+- When `open_data.intent_urls` is set, the intent upload also sends `pipeline` (the matcher IDs of the session, joined with `|`), `core_version` and `session_default`. `session_default` tells if the match ran in the `default` session. A client that sends no session ID also counts as `default`. A local client usually uses that session and a remote client usually does not, so the field is only an estimate of local and remote use. No session ID is sent. A collector that refuses unknown keys must accept these three.
 
 ---
 [← Testing](testing.md) · [Home](index.md)
