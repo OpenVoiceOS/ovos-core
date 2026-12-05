@@ -1,127 +1,171 @@
-import os
-import re
-from os.path import dirname
+from os.path import dirname, join
 from threading import Event
-from typing import Optional, Dict, List, Union
+from typing import Optional, Dict, List, NamedTuple, Set, Tuple, Union
 
-from langcodes import closest_match
 from ovos_bus_client.client import MessageBusClient
+from ovos_bus_client.handler import HandlerLifecycle
 from ovos_bus_client.message import Message
-from ovos_bus_client.session import SessionManager, UtteranceState
+from ovos_bus_client.session import Session, SessionManager, UtteranceState
 
 from ovos_config.config import Configuration
 from ovos_plugin_manager.templates.pipeline import ConfidenceMatcherPipeline, IntentHandlerMatch
+from ovos_spec_tools import LocaleResources, SpecMessage
 from ovos_utils import flatten_list
 from ovos_utils.fakebus import FakeBus
-from ovos_utils.bracket_expansion import expand_template
-from ovos_utils.lang import standardize_lang_tag
 from ovos_utils.log import LOG
 from ovos_utils.parse import match_one
 
+from ovos_core.intent_services.stop_service_legacy import _LegacyStopBridge
+from ovos_core.version import VERSION_MAJOR
+
+#: Removal is scheduled for the next major release; derived from version.py so
+#: the deprecation notice never goes stale.
+_LEGACY_PING_REMOVAL_VERSION = f"{VERSION_MAJOR + 1}.0.0"
+
+
+class PreDrainSnapshot(NamedTuple):
+    """What a targeted stop saw before ``match()`` drained the session copy.
+
+    Recorded in ``match()`` under ``(utterance_id, skill_id)`` and popped in
+    ``handle_stop_confirmation``, which cannot read either field from the
+    drained session. The key is the round, so a new utterance in the same
+    session cannot evict the snapshot of a stop that still runs.
+    """
+    was_active: bool
+    utt_state: UtteranceState
+
 
 class StopService(ConfidenceMatcherPipeline):
-    """Intent Service thats handles stopping skills."""
+    """Stop pipeline plugin (OVOS-STOP-1).
+
+    A stop utterance gives one of two Matches:
+
+    - a targeted stop on ``<skill_id>:stop`` (§2, §3.1), for the most recent
+      active handler that the §4 ping-pong finds stoppable, or the most
+      recent candidate when none answers (§4.1 step 5);
+    - a global stop on ``<pipeline_id>:global_stop`` (§5), for the "stop
+      everything" vocabulary (§3.2) or when there is no candidate (§4.1 step 1).
+
+    ``Match.updated_session`` carries the session drain (§5.2/§6).
+    """
+
+    #: OVOS-STOP-1 §3.1 shared identity. Every confidence tier reports the same
+    #: ``pipeline_id`` so the global-stop handler binds a single topic across
+    #: tiers and exactly one ``ovos.stop`` broadcast is emitted per event.
+    pipeline_id = "ovos-stop-pipeline-plugin"
+
+    #: one-shot guard for the legacy per-skill ping deprecation notice
+    _warned_legacy_ping = False
 
     def __init__(self, bus: Optional[Union[MessageBusClient, FakeBus]] = None,
-                 config: Optional[Dict] = None):
-        config = config or Configuration().get("skills", {}).get("stop") or {}
-        super().__init__(config=config, bus=bus)
-        self._voc_cache = {}
-        self.load_resource_files()
-        self.bus.on("stop:global", self.handle_global_stop)
-        self.bus.on("stop:skill", self.handle_skill_stop)
+                 config: Optional[Dict] = None) -> None:
+        config = config if config is not None else Configuration().get("skills", {}).get("stop") or {}
+        bus = bus or FakeBus()
+        ConfidenceMatcherPipeline.__init__(self, config=config, bus=bus)
+        self._locale = LocaleResources(skill_locale=join(dirname(__file__), "locale"))
+        # §5 global-stop dispatch target; bound once, shared across tiers (§3.1).
+        self.bus.on(f"{self.pipeline_id}:global_stop", self.handle_global_stop)
+        # §9.5 end-marker: the only eviction of stale `_pre_drain` entries
+        self.bus.on(SpecMessage.UTTERANCE_HANDLED.value, self._on_utterance_handled)
+        self._legacy = _LegacyStopBridge(self)
+        #: (utterance_id, skill_id) -> PreDrainSnapshot, set by `_targeted_stop`
+        #: and consumed once by `handle_stop_confirmation`
+        self._pre_drain: Dict[Tuple[str, str], PreDrainSnapshot] = {}
+        #: skill_ids with a permanent `<skill_id>.stop.response` listener
+        #: already bound (see `_targeted_stop`).
+        self._stop_listeners: Set[str] = set()
 
-    def handle_global_stop(self, message: Message):
-        self.bus.emit(message.forward("mycroft.stop"))
-        # TODO - this needs a confirmation dialog if nothing was stopped
-        self.bus.emit(message.forward("ovos.utterance.handled"))
+    def handle_global_stop(self, message: Message) -> None:
+        """OVOS-STOP-1 §5.3: emit the one ``ovos.stop`` broadcast.
 
-    def handle_skill_stop(self, message: Message):
-        skill_id = message.data["skill_id"]
-        self.bus.emit(message.reply(f"{skill_id}.stop"))
-
-    def load_resource_files(self):
-        base = f"{dirname(__file__)}/locale"
-        for lang in os.listdir(base):
-            lang2 = standardize_lang_tag(lang)
-            self._voc_cache[lang2] = {}
-            for f in os.listdir(f"{base}/{lang}"):
-                with open(f"{base}/{lang}/{f}", encoding="utf-8") as fi:
-                    lines = [expand_template(l) for l in fi.read().split("\n")
-                             if l.strip() and not l.startswith("#")]
-                    n = f.split(".", 1)[0]
-                    self._voc_cache[lang2][n] = flatten_list(lines)
+        HandlerLifecycle gives the orchestrator the §8 terminal of the dispatch.
+        """
+        with HandlerLifecycle(self.bus, message,
+                              skill_id=self.pipeline_id,
+                              data={"name": "StopService.handle_global_stop"}):
+            self.bus.emit(message.forward(SpecMessage.STOP.value))
 
     @staticmethod
     def get_active_skills(message: Optional[Message] = None) -> List[str]:
-        """Active skill ids ordered by converse priority
-        this represents the order in which stop will be called
+        """Active skill ids in the OVOS-PIPELINE-1 §7.1 recency order: newest
+        ``activated_at`` first, ties by position in the list (the sort is stable)."""
+        session = SessionManager.get(message)
+        handlers = sorted(session.active_handlers,
+                          key=lambda h: h.get("activated_at") or 0,
+                          reverse=True)
+        return [h["skill_id"] for h in handlers]
 
-        Returns:
-            active_skills (list): ordered list of skill_ids
+    @staticmethod
+    def get_response_mode_holder(message: Optional[Message] = None) -> Optional[str]:
+        """The skill that holds the session's ``response_mode`` (OVOS-CONVERSE-1 §2.2), if any.
+
+        ``get_response`` sets this field with no ``active_handlers`` entry.
         """
         session = SessionManager.get(message)
-        return [skill[0] for skill in session.active_skills]
+        rm = session.response_mode
+        return rm.get("skill_id") if rm else None
 
-    def _collect_stop_skills(self, message: Message) -> List[str]:
-        """
-        Collect skills that can be stopped based on a ping-pong mechanism.
+    def _stop_candidates(self, message: Message) -> List[str]:
+        """OVOS-STOP-1 §4.1 stop candidates: the ``response_mode`` holder first,
+        then ``active_handlers`` by recency.
 
-        This method determines which active skills can handle a stop request by sending
-        a stop ping to each active skill and waiting for their acknowledgment.
-
-        Individual skills respond to this request via the `can_stop` method
-
-        Parameters:
-            message (Message): The original message triggering the stop request.
-
-        Returns:
-            List[str]: A list of skill IDs that can be stopped. If no skills explicitly
-                      indicate they can stop, returns all active skills.
-
-        Notes:
-            - Excludes skills that are blacklisted in the current session
-            - Uses a non-blocking event mechanism to collect skill responses
-            - Waits up to 0.5 seconds for skills to respond
-            - Falls back to all active skills if no explicit stop confirmation is received
+        Blacklisted skills (§6.3) and this plugin's own ``pipeline_id`` are left out.
         """
         sess = SessionManager.get(message)
+        blacklisted = sess.blacklisted_skills or []
+        candidates: List[str] = []
+        holder = self.get_response_mode_holder(message)
+        for skill_id in [holder] + self.get_active_skills(message):
+            if skill_id and skill_id not in candidates \
+                    and skill_id not in blacklisted \
+                    and skill_id != self.pipeline_id:
+                candidates.append(skill_id)
+        return candidates
 
+    def _collect_stop_skills(self, message: Message) -> List[str]:
+        """OVOS-STOP-1 §4 ping-pong: ask each active skill whether it can
+        stop, wait up to 0.5s (§4.1), and return the stoppable ones in
+        recency order. Falls back to all active skills if none confirm."""
         want_stop = []
         skill_ids = []
 
-        active_skills = [s for s in self.get_active_skills(message)
-                         if s not in sess.blacklisted_skills]
+        active_skills = self._stop_candidates(message)
 
         if not active_skills:
             return want_stop
 
         event = Event()
 
-        def handle_ack(msg):
-            """
-            Handle acknowledgment from skills during the stop process.
+        # the round is named by context.utterance_id (OVOS-PIPELINE-1 §9.1.1),
+        # which the ping and the pong both carry
+        round_uid = message.context.get("utterance_id")
+        round_session_id = SessionManager.get(message).session_id
 
-            This method is a nested function used in skill stopping negotiation. It validates and tracks skill responses to a stop request.
+        def handle_ack(msg: Message) -> None:
+            """Record a skill's stop-ping pong, and signal ``event`` once
+            every active skill has answered."""
+            skill_id = msg.data.get("skill_id")
+            if not skill_id:
+                return  # guard against malformed pong messages
 
-            Parameters:
-                msg (Message): Message containing skill acknowledgment details.
+            # discard a pong from another lifecycle or session; an unnamed round
+            # (a caller that did not enter through the orchestrator) accepts every lifecycle
+            if round_uid is not None and \
+                    msg.context.get("utterance_id") != round_uid:
+                LOG.debug(f"discarding stale stop pong from '{skill_id}': "
+                          f"utterance_id {msg.context.get('utterance_id')!r} "
+                          f"does not match round {round_uid!r}")
+                return
+            ack_sess = Session.from_message(msg) if "session" in msg.context else None
+            if ack_sess and ack_sess.session_id != round_session_id:
+                LOG.debug(f"discarding cross-session stop pong from '{skill_id}': "
+                          f"session {ack_sess.session_id!r} does not match "
+                          f"round session {round_session_id!r}")
+                return
 
-            Side Effects:
-                - Modifies the `want_stop` list with skills that can handle stopping
-                - Updates the `skill_ids` list to track which skills have responded
-                - Sets the threading event when all active skills have responded
-
-            Notes:
-                - Checks if a skill can handle stopping based on multiple conditions
-                - Ensures all active skills provide a response before proceeding
-            """
-            nonlocal event, skill_ids
-            skill_id = msg.data["skill_id"]
-
-            # validate the stop pong
+            # §4.2: only a boolean true `can_handle` makes the responder stoppable
             if all((skill_id not in want_stop,
-                    msg.data.get("can_handle", True),
+                    msg.data.get("can_handle") is True,
                     skill_id in active_skills)):
                 want_stop.append(skill_id)
 
@@ -132,175 +176,204 @@ class StopService(ConfidenceMatcherPipeline):
                 # all skills answered the ping!
                 event.set()
 
-        self.bus.on("skill.stop.pong", handle_ack)
+        # SpecMessage.STOP_PONG.value == "ovos.stop.pong"; the NamespaceTranslator
+        # SPEC_TO_LEGACY entry maps it to the literal "skill.stop.pong" every
+        # skill (ovos-workshop) actually emits, and mirrors it onto this topic
+        # on receipt — so listening on the spec constant still catches the
+        # legacy emission (verified against the installed translator).
+        self.bus.on(SpecMessage.STOP_PONG.value, handle_ack)
+        try:
+            # §4.1 step 2 / §4.2: one broadcast, derived with `reply` from the utterance Message
+            self.bus.emit(message.reply(SpecMessage.STOP_PING.value))
+            # Pre-spec compatibility: skills that predate the broadcast only
+            # answer their own `<skill_id>.stop.ping`. Dropped in ovos-core
+            # `_LEGACY_PING_REMOVAL_VERSION`.
+            if not StopService._warned_legacy_ping:
+                StopService._warned_legacy_ping = True
+                LOG.warning(
+                    "Emitting the pre-STOP-1 per-skill '<skill_id>.stop.ping' "
+                    "alongside the 'ovos.stop.ping' broadcast for backward "
+                    f"compatibility; removed in ovos-core "
+                    f"{_LEGACY_PING_REMOVAL_VERSION}. Migrate skills to "
+                    "subscribe to 'ovos.stop.ping'.")
+            for skill_id in active_skills:
+                self.bus.emit(message.forward(f"{skill_id}.stop.ping",
+                                              {"skill_id": skill_id}))
 
-        # ask skills if they can stop
-        for skill_id in active_skills:
-            self.bus.emit(message.forward(f"{skill_id}.stop.ping",
-                                          {"skill_id": skill_id}))
+            # wait for all skills to acknowledge they can stop
+            event.wait(timeout=0.5)
+        finally:
+            self.bus.remove(SpecMessage.STOP_PONG.value, handle_ack)
 
-        # wait for all skills to acknowledge they can stop
-        event.wait(timeout=0.5)
+        if not want_stop:
+            return active_skills
+        # §4.1: pongs arrive in any order, so select by the recency order of `active_skills`
+        return sorted(want_stop, key=active_skills.index)
 
-        self.bus.remove("skill.stop.pong", handle_ack)
-        return want_stop or active_skills
+    def handle_stop_confirmation(self, message: Message) -> None:
+        """Emit the kill signals that a confirmed targeted stop owes.
 
-    def handle_stop_confirmation(self, message: Message):
+        The §8 terminal is the orchestrator's (STOP-1 §4.3). The listener is
+        bound once per skill_id, so a response with no ``(utterance_id,
+        skill_id)`` snapshot is ignored.
+        """
         skill_id = (message.data.get("skill_id") or
                     message.context.get("skill_id") or
                     message.msg_type.split(".stop.response")[0])
+        utt_id = message.context.get("utterance_id")
+        if not utt_id:
+            # no round to correlate with; `_targeted_stop` recorded no snapshot
+            return
+        snapshot = self._pre_drain.pop((utt_id, skill_id), None)
+        if snapshot is None:
+            return  # no pending targeted stop for this (round, skill) pair
         if 'error' in message.data:
-            error_msg = message.data['error']
-            LOG.error(f"{skill_id}: {error_msg}")
+            LOG.error(f"{skill_id}: {message.data['error']}")
         elif message.data.get('result', False):
-            sess = SessionManager.get(message)
-            utt_state = sess.utterance_states.get(skill_id, UtteranceState.INTENT)
-            if utt_state == UtteranceState.RESPONSE:
+            if snapshot.utt_state == UtteranceState.RESPONSE:
                 LOG.debug("Forcing get_response timeout")
                 # force-kill any ongoing get_response - see @killable_event decorator (ovos-workshop)
                 self.bus.emit(message.reply("mycroft.skills.abort_question", {"skill_id": skill_id}))
-            if sess.is_active(skill_id):
+            if snapshot.was_active:
                 LOG.debug("Forcing converse timeout")
                 # force-kill any ongoing converse - see @killable_event decorator (ovos-workshop)
                 self.bus.emit(message.reply("ovos.skills.converse.force_timeout", {"skill_id": skill_id}))
 
             # TODO - track if speech is coming from this skill! not currently tracked (ovos-audio)
-            if sess.is_speaking:
+            if SessionManager.get(message).is_speaking:
                 # force-kill any ongoing TTS
-                self.bus.emit(message.forward("mycroft.audio.speech.stop", {"skill_id": skill_id}))
+                # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the
+                # translator's MIGRATION_MAP mirrors it onto the legacy
+                # "mycroft.audio.speech.stop" ovos-audio still listens on.
+                self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
+
+    def _on_utterance_handled(self, message: Message) -> None:
+        """Drop the snapshots of a finished round (§9.5 end-marker).
+
+        An answered stop is popped by ``handle_stop_confirmation`` before
+        this. What remains belongs to a Match that was never dispatched or
+        never answered.
+        """
+        utt_id = message.context.get("utterance_id")
+        if not utt_id:
+            return
+        for key in [k for k in self._pre_drain if k[0] == utt_id]:
+            self._pre_drain.pop(key, None)
+
+    def _targeted_stop(self, skill_id: str, utterance: str,
+                       sess: Session, message: Message) -> IntentHandlerMatch:
+        """Build the OVOS-STOP-1 §2 targeted ``<skill_id>:stop`` Match.
+
+        ``Match.updated_session`` is a copy of the session without the target
+        in ``active_handlers`` and ``response_mode`` (§6.1/§6.2). The live
+        ``sess`` is not changed: the orchestrator may still discard the Match.
+        The snapshot and the ``.stop.response`` listener set here are plugin
+        bookkeeping, which OVOS-PIPELINE-1 §4.2 permits in ``match()``.
+        """
+        LOG.debug(f"Telling skill to stop: {skill_id}")
+        utt_id = message.context.get("utterance_id")
+        if not utt_id:
+            # a caller that did not enter through the orchestrator: the stop
+            # still dispatches, without the get_response/converse kill signals
+            LOG.debug(f"no utterance_id on the stop Match for '{skill_id}'; "
+                      f"skipping the pre-drain snapshot")
+        else:
+            # read before the drain
+            self._pre_drain[(utt_id, skill_id)] = PreDrainSnapshot(
+                was_active=sess.is_active(skill_id),
+                utt_state=(UtteranceState.RESPONSE
+                           if sess.response_mode and sess.response_mode.get("skill_id") == skill_id
+                           else UtteranceState.INTENT),
+            )
+        if skill_id not in self._stop_listeners:
+            self._stop_listeners.add(skill_id)
+            self.bus.on(f"{skill_id}.stop.response", self.handle_stop_confirmation)
+        drained = Session.deserialize(sess.serialize())
+        drained.disable_response_mode(skill_id)
+        drained.deactivate_skill(skill_id)
+        return IntentHandlerMatch(
+            match_type=f"{skill_id}:stop",
+            match_data={"skill_id": skill_id},
+            updated_session=drained,
+            utterance=utterance,
+            skill_id=skill_id,
+        )
+
+    def _global_stop(self, utterance: str, sess: Session) -> IntentHandlerMatch:
+        """Build the OVOS-STOP-1 §5 global ``<pipeline_id>:global_stop`` Match.
+
+        ``Match.updated_session`` is a copy of the session with ``active_handlers``,
+        ``converse_handlers`` and ``response_mode`` cleared (§5.2).
+        """
+        LOG.info(f"Emitting global stop, {len(sess.active_handlers)} active skills")
+        drained = Session.deserialize(sess.serialize())
+        drained.active_handlers = []
+        drained.converse_handlers = []
+        drained.clear_response_mode()
+        return IntentHandlerMatch(
+            match_type=f"{self.pipeline_id}:global_stop",
+            match_data={},
+            updated_session=drained,
+            utterance=utterance,
+            skill_id=self.pipeline_id,
+        )
 
     def match_high(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
+        """High-confidence stop match: exact stop vocabulary only (§4/§5).
+
+        Explicit ``global_stop`` vocabulary (or bare ``stop`` with no active
+        skills) yields a §5 global stop; a bare ``stop`` with active skills
+        runs the §4 cascade and yields a targeted ``<skill_id>:stop`` for the
+        recency-selected stoppable skill.
         """
-        Handles high-confidence stop requests by matching exact stop vocabulary and managing skill stopping.
-
-        Attempts to stop skills when an exact "stop" or "global_stop" command is detected. Performs the following actions:
-        - Identifies the closest language match for vocabulary
-        - Checks for global stop command when no active skills exist
-        - Emits a global stop message if applicable
-        - Attempts to stop individual skills if a stop command is detected
-        - Disables response mode for stopped skills
-
-        Parameters:
-            utterances (List[str]): List of user utterances to match against stop vocabulary
-            lang (str): Four-letter ISO language code for language-specific matching
-            message (Message): Message context for generating appropriate responses
-
-        Returns:
-            Optional[PipelineMatch]: Match result indicating whether stop was handled, with optional skill and session information
-            - Returns None if no stop action could be performed
-            - Returns PipelineMatch with handled=True for successful global or skill-specific stop
-
-        Raises:
-            No explicit exceptions raised, but may log debug/info messages during processing
-        """
-        lang = self._get_closest_lang(lang)
-        if lang is None:  # no vocs registered for this lang
-            return None
-
         sess = SessionManager.get(message)
 
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
-        is_stop = self.voc_match(utterance, 'stop', exact=True, lang=lang)
-        is_global_stop = self.voc_match(utterance, 'global_stop', exact=True, lang=lang) or \
-                         (is_stop and not len(self.get_active_skills(message)))
-
-        conf = 1.0
+        is_stop = self._locale.voc_match(utterance, 'stop', lang, exact=True)
+        is_global_stop = self._locale.voc_match(utterance, 'global_stop', lang, exact=True) or \
+                         (is_stop and not self._stop_candidates(message))
 
         if is_global_stop:
-            LOG.info(f"Emitting global stop, {len(self.get_active_skills(message))} active skills")
-            # emit a global stop, full stop anything OVOS is doing
-            return IntentHandlerMatch(
-                match_type="stop:global",
-                match_data={"conf": conf},
-                updated_session=sess,
-                utterance=utterance,
-                skill_id="stop.openvoiceos"
-            )
+            return self._global_stop(utterance, sess)
 
         if is_stop:
-            # check if any skill can stop
-            for skill_id in self._collect_stop_skills(message):
-                LOG.debug(f"Telling skill to stop: {skill_id}")
-                sess.disable_response_mode(skill_id)
-                self.bus.once(f"{skill_id}.stop.response", self.handle_stop_confirmation)
-                return IntentHandlerMatch(
-                    match_type="stop:skill",
-                    match_data={"conf": conf, "skill_id": skill_id},
-                    updated_session=sess,
-                    utterance=utterance,
-                    skill_id="stop.openvoiceos"
-                )
+            # check if any skill can stop (§4 cascade)
+            candidates = self._collect_stop_skills(message)
+            if candidates:
+                return self._targeted_stop(candidates[0], utterance, sess, message)
 
         return None
 
     def match_medium(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
-        """
-        Handle stop intent with additional context beyond simple stop commands.
-
-        This method processes utterances that contain "stop" or global stop vocabulary but may include
-        additional words not explicitly defined in intent files. It performs a medium-confidence
-        intent matching for stop requests.
-
-        Parameters:
-            utterances (List[str]): List of input utterances to analyze
-            lang (str): Four-letter ISO language code for localization
-            message (Message): Message context for generating appropriate responses
-
-        Returns:
-            Optional[PipelineMatch]: A pipeline match if the stop intent is successfully processed,
-            otherwise None if no stop intent is detected
-
-        Notes:
-            - Attempts to match stop vocabulary with fuzzy matching
-            - Falls back to low-confidence matching if medium-confidence match is inconclusive
-            - Handles global stop scenarios when no active skills are present
-        """
-        lang = self._get_closest_lang(lang)
-        if lang is None:  # no vocs registered for this lang
-            return None
-
+        """Medium-confidence stop match: fuzzy ``stop``/``global_stop``
+        vocabulary, delegated to ``match_low`` for the actual dispatch."""
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
-        is_stop = self.voc_match(utterance, 'stop', exact=False, lang=lang)
-        if not is_stop:
-            is_global_stop = self.voc_match(utterance, 'global_stop', exact=False, lang=lang) or \
-                             (is_stop and not len(self.get_active_skills(message)))
-            if not is_global_stop:
-                return None
-
+        if not (self._locale.voc_match(utterance, 'stop', lang, exact=False) or
+                self._locale.voc_match(utterance, 'global_stop', lang, exact=False)):
+            return None
         return self.match_low(utterances, lang, message)
 
     def match_low(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
+        """Low-confidence fuzzy stop match, tried last before fallback.
+
+        Confidence is boosted when active skills are present. Below
+        ``min_conf`` (default 0.5), no match. Otherwise runs the §4 cascade
+        and gives a §5 global stop only when there is no
+        candidate (§4.1 step 1).
         """
-        Perform a low-confidence fuzzy match for stop intent before fallback processing.
-
-        This method attempts to match stop-related vocabulary with low confidence and handle stopping of active skills.
-
-        Parameters:
-            utterances (List[str]): List of input utterances to match against stop vocabulary
-            lang (str): Four-letter ISO language code for vocabulary matching
-            message (Message): Message context used for generating replies and managing session
-
-        Returns:
-            Optional[PipelineMatch]: A pipeline match object if a stop action is handled, otherwise None
-
-        Notes:
-            - Increases confidence if active skills are present
-            - Attempts to stop individual skills before emitting a global stop signal
-            - Handles language-specific vocabulary matching
-            - Configurable minimum confidence threshold for stop intent
-        """
-        lang = self._get_closest_lang(lang)
-        if lang is None:  # no vocs registered for this lang
-            return None
         sess = SessionManager.get(message)
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
-        conf = match_one(utterance, self._voc_cache[lang]['stop'])[1]
+        stop_vocs = self._locale.voc_list('stop', lang)
+        if not stop_vocs:
+            return None
+
+        conf = match_one(utterance, stop_vocs)[1]
         if len(self.get_active_skills(message)) > 0:
             conf += 0.1
         conf = round(min(conf, 1.0), 3)
@@ -308,85 +381,19 @@ class StopService(ConfidenceMatcherPipeline):
         if conf < self.config.get("min_conf", 0.5):
             return None
 
-        # check if any skill can stop
-        for skill_id in self._collect_stop_skills(message):
-            LOG.debug(f"Telling skill to stop: {skill_id}")
-            sess.disable_response_mode(skill_id)
-            self.bus.once(f"{skill_id}.stop.response", self.handle_stop_confirmation)
-            return IntentHandlerMatch(
-                match_type="stop:skill",
-                match_data={"conf": conf, "skill_id": skill_id},
-                updated_session=sess,
-                utterance=utterance,
-                skill_id="stop.openvoiceos"
-            )
+        # check if any skill can stop (§4 cascade)
+        candidates = self._collect_stop_skills(message)
+        if candidates:
+            return self._targeted_stop(candidates[0], utterance, sess, message)
 
-        # emit a global stop, full stop anything OVOS is doing
-        LOG.debug(f"Emitting global stop signal, {len(self.get_active_skills(message))} active skills")
-        return IntentHandlerMatch(
-            match_type="stop:global",
-            match_data={"conf": conf},
-            updated_session=sess,
-            utterance=utterance,
-            skill_id="stop.openvoiceos"
-        )
+        # no candidates at all (§4.1 step 1) -> §5 global stop
+        return self._global_stop(utterance, sess)
 
-    def _get_closest_lang(self, lang: str) -> Optional[str]:
-        if self._voc_cache:
-            lang = standardize_lang_tag(lang)
-            closest, score = closest_match(lang, list(self._voc_cache.keys()))
-            # https://langcodes-hickford.readthedocs.io/en/sphinx/index.html#distance-values
-            # 0 -> These codes represent the same language, possibly after filling in values and normalizing.
-            # 1- 3 -> These codes indicate a minor regional difference.
-            # 4 - 10 -> These codes indicate a significant but unproblematic regional difference.
-            if score < 10:
-                return closest
-        return None
-
-    def voc_match(self, utt: str, voc_filename: str, lang: str,
-                  exact: bool = False):
-        """
-        TODO - should use ovos_workshop method instead of reimplementing here
-               look into subclassing from OVOSAbstractApp
-
-        Determine if the given utterance contains the vocabulary provided.
-
-        By default the method checks if the utterance contains the given vocab
-        thereby allowing the user to say things like "yes, please" and still
-        match against "Yes.voc" containing only "yes". An exact match can be
-        requested.
-
-        The method first checks in the current Skill's .voc files and secondly
-        in the "res/text" folder of mycroft-core. The result is cached to
-        avoid hitting the disk each time the method is called.
-
-        Args:
-            utt (str): Utterance to be tested
-            voc_filename (str): Name of vocabulary file (e.g. 'yes' for
-                                'res/text/en-us/yes.voc')
-            lang (str): Language code, defaults to self.lang
-            exact (bool): Whether the vocab must exactly match the utterance
-
-        Returns:
-            bool: True if the utterance has the given vocabulary it
-        """
-        lang = self._get_closest_lang(lang)
-        if lang is None:  # no vocs registered for this lang
-            return False
-
-        _vocs = self._voc_cache[lang].get(voc_filename) or []
-
-        if utt and _vocs:
-            if exact:
-                # Check for exact match
-                return any(i.strip().lower() == utt.lower()
-                           for i in _vocs)
-            else:
-                # Check for matches against complete words
-                return any([re.match(r'.*\b' + i + r'\b.*', utt, re.IGNORECASE)
-                            for i in _vocs])
-        return False
-
-    def shutdown(self):
-        self.bus.remove("stop:global", self.handle_global_stop)
-        self.bus.remove("stop:skill", self.handle_skill_stop)
+    def shutdown(self) -> None:
+        """Remove bus listeners registered by this service."""
+        self.bus.remove(f"{self.pipeline_id}:global_stop", self.handle_global_stop)
+        self.bus.remove(SpecMessage.UTTERANCE_HANDLED.value, self._on_utterance_handled)
+        for skill_id in self._stop_listeners:
+            self.bus.remove(f"{skill_id}.stop.response", self.handle_stop_confirmation)
+        self._stop_listeners.clear()
+        self._legacy.shutdown()
