@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.12a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.12a2) (2026-12-05)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.12a1...3.7.12a2)
+
+**Merged pull requests:**
+
+- refactor: shorter docstrings and simpler intent service code [\#1078](https://github.com/OpenVoiceOS/ovos-core/pull/1078) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.12a1) (2026-12-05)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a3...3.7.12a1)
@@ -348,17 +356,9 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.3a1...3.5.3a2)
 
-**Merged pull requests:**
-
-- test: the canonical fallback poll needs the spec-tools mapping floor [\#972](https://github.com/OpenVoiceOS/ovos-core/pull/972) ([JarbasAl](https://github.com/JarbasAl))
-
 ## [3.5.3a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.3a1) (2026-09-10)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.2a1...3.5.3a1)
-
-**Merged pull requests:**
-
-- fix: wait for the stop collector to subscribe instead of sleeping [\#973](https://github.com/OpenVoiceOS/ovos-core/pull/973) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.5.2a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.2a1) (2026-09-09)
 
