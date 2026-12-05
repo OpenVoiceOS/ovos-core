@@ -24,42 +24,29 @@ _LEGACY_PING_REMOVAL_VERSION = f"{VERSION_MAJOR + 1}.0.0"
 
 
 class PreDrainSnapshot(NamedTuple):
-    """State a targeted stop observed before match() drained the session copy.
+    """What a targeted stop saw before ``match()`` drained the session copy.
 
-    ``match()`` drains ``active_handlers``/``response_mode`` before dispatch,
-    so by the time ``.stop.response`` arrives the live session already lies
-    about both fields. OVOS-PIPELINE-1 §4.2 permits a plugin's own bus side
-    effects and internal bookkeeping inside ``match()`` — this is recorded
-    there, keyed by ``(utterance_id, skill_id)``, and popped in
-    ``handle_stop_confirmation`` before either result branch runs. Keying by
-    the round rather than the session means a barge-in for a NEW utterance in
-    the same session can never evict a still-running dispatched stop's
-    snapshot — only that round's own §9.5 ``ovos.utterance.handled`` end
-    marker does (see ``_on_utterance_handled``), and a dispatched stop is
-    always consumed before its own round's end marker fires.
+    Recorded in ``match()`` under ``(utterance_id, skill_id)`` and popped in
+    ``handle_stop_confirmation``, which cannot read either field from the
+    drained session. The key is the round, so a new utterance in the same
+    session cannot evict the snapshot of a stop that still runs.
     """
     was_active: bool
     utt_state: UtteranceState
 
 
 class StopService(ConfidenceMatcherPipeline):
-    """Stop pipeline plugin implementing OVOS-STOP-1.
+    """Stop pipeline plugin (OVOS-STOP-1).
 
-    Matches stop-command utterances and returns Matches under STOP-1 §2:
+    A stop utterance gives one of two Matches:
 
-    - a **targeted** stop dispatched on ``<skill_id>:stop`` (§2, §3.1) when a
-      recency-selected active handler declares itself stoppable via the §4
-      ping-pong cascade;
-    - a **global** stop dispatched on ``<pipeline_id>:global_stop`` (§5)
-      for explicit "stop everything" vocabulary (§3.2) or an empty
-      ``active_handlers`` (§4.1 step 1). With no positive pong responder,
-      the targeted stop goes to the most recent candidate (§4.1 step 5).
+    - a targeted stop on ``<skill_id>:stop`` (§2, §3.1), for the most recent
+      active handler that the §4 ping-pong finds stoppable, or the most
+      recent candidate when none answers (§4.1 step 5);
+    - a global stop on ``<pipeline_id>:global_stop`` (§5), for the "stop
+      everything" vocabulary (§3.2) or when there is no candidate (§4.1 step 1).
 
-    The reserved ``stop`` intent_name suppresses the OVOS-PIPELINE-1 §7.1
-    activation push by the §7.3 registry; ``global_stop`` is not reserved and
-    pushes (STOP-1 §5.2). Neither is a property of the Match — the
-    orchestrator reads the registry. The session drain mandated by §5.2/§6 is
-    committed via ``Match.updated_session`` before dispatch.
+    ``Match.updated_session`` carries the session drain (§5.2/§6).
     """
 
     #: OVOS-STOP-1 §3.1 shared identity. Every confidence tier reports the same
@@ -78,30 +65,20 @@ class StopService(ConfidenceMatcherPipeline):
         self._locale = LocaleResources(skill_locale=join(dirname(__file__), "locale"))
         # §5 global-stop dispatch target; bound once, shared across tiers (§3.1).
         self.bus.on(f"{self.pipeline_id}:global_stop", self.handle_global_stop)
-        # The ONLY `_pre_drain` eviction: §9.5's universal, exactly-once-per-
-        # round end marker.
+        # §9.5 end-marker: the only eviction of stale `_pre_drain` entries
         self.bus.on(SpecMessage.UTTERANCE_HANDLED.value, self._on_utterance_handled)
         self._legacy = _LegacyStopBridge(self)
-        #: (utterance_id, skill_id) -> PreDrainSnapshot recorded by
-        #: `_targeted_stop` and consumed once by `handle_stop_confirmation`.
-        #: Keyed per-round (not bare skill_id) so two concurrent targeted
-        #: stops for the same skill_id can't clobber each other's snapshot.
+        #: (utterance_id, skill_id) -> PreDrainSnapshot, set by `_targeted_stop`
+        #: and consumed once by `handle_stop_confirmation`
         self._pre_drain: Dict[Tuple[str, str], PreDrainSnapshot] = {}
         #: skill_ids with a permanent `<skill_id>.stop.response` listener
         #: already bound (see `_targeted_stop`).
         self._stop_listeners: Set[str] = set()
 
     def handle_global_stop(self, message: Message) -> None:
-        """OVOS-STOP-1 §5.3 — broadcast the universal ``ovos.stop``.
+        """OVOS-STOP-1 §5.3: emit the one ``ovos.stop`` broadcast.
 
-        Bound on ``<pipeline_id>:global_stop`` and wrapped in HandlerLifecycle
-        so the orchestrator observes the §8 terminal for the dispatch.
-
-        §5.3 names exactly one emission: "The handler dispatched by
-        ``<pipeline_id>:global_stop`` MUST emit ``ovos.stop``". No per-skill
-        topic is emitted alongside it — a component with user-visible activity
-        subscribes to ``ovos.stop`` and ceases activity for the session_id in
-        Message context.
+        HandlerLifecycle gives the orchestrator the §8 terminal of the dispatch.
         """
         with HandlerLifecycle(self.bus, message,
                               skill_id=self.pipeline_id,
@@ -110,21 +87,8 @@ class StopService(ConfidenceMatcherPipeline):
 
     @staticmethod
     def get_active_skills(message: Optional[Message] = None) -> List[str]:
-        """Active skill ids ordered by converse priority.
-
-        This is the OVOS-STOP-1 §4.1 recency input (``active_handlers``): the
-        order in which stop is attempted.
-
-        OVOS-PIPELINE-1 §7.1 defines the recency order once, normatively, and
-        forbids consumers from defining their own: ``activated_at`` is
-        authoritative, and entries sharing an ``activated_at`` are ordered by
-        proximity to the head of the list. Sorting is stable, so listing the
-        entries head-first and sorting by descending ``activated_at`` applies
-        both rules.
-
-        Returns:
-            active_skills (list): ordered list of skill_ids
-        """
+        """Active skill ids in the OVOS-PIPELINE-1 §7.1 recency order: newest
+        ``activated_at`` first, ties by position in the list (the sort is stable)."""
         session = SessionManager.get(message)
         handlers = sorted(session.active_handlers,
                           key=lambda h: h.get("activated_at") or 0,
@@ -133,32 +97,19 @@ class StopService(ConfidenceMatcherPipeline):
 
     @staticmethod
     def get_response_mode_holder(message: Optional[Message] = None) -> Optional[str]:
-        """The skill_id currently holding the session's response_mode window
-        (OVOS-CONVERSE-1 §2.2), if any.
+        """The skill that holds the session's ``response_mode`` (OVOS-CONVERSE-1 §2.2), if any.
 
-        ovos-workshop's ``enable_response_mode`` (get_response) does NOT push
-        an ``active_handlers`` entry — it only sets this field — so a holder
-        is otherwise invisible to §4.1 candidate selection even though it is,
-        by definition, the most recent interaction in the session.
+        ``get_response`` sets this field with no ``active_handlers`` entry.
         """
         session = SessionManager.get(message)
         rm = session.response_mode
         return rm.get("skill_id") if rm else None
 
     def _stop_candidates(self, message: Message) -> List[str]:
-        """OVOS-STOP-1 §4.1 recency-ordered stop candidates.
+        """OVOS-STOP-1 §4.1 stop candidates: the ``response_mode`` holder first,
+        then ``active_handlers`` by recency.
 
-        §4.1's candidate set "additionally includes, as its first member, the
-        ``skill_id`` named by ``session.response_mode``" — CONVERSE-1 §2.2
-        sets that field with no ``active_handlers`` push, so its holder would
-        otherwise be invisible despite being the most recent interaction by
-        construction. The recency-ordered ``active_handlers`` entries follow.
-
-        The §4.1 candidate filter then drops, before any recency comparison,
-        an entry whose ``skill_id`` is blacklisted (§6.3) or equals this
-        plugin's own ``pipeline_id`` — the entry §7.1 stamps for a preceding
-        ``global_stop`` dispatch. "The stop plugin is never its own stop
-        target."
+        Blacklisted skills (§6.3) and this plugin's own ``pipeline_id`` are left out.
         """
         sess = SessionManager.get(message)
         blacklisted = sess.blacklisted_skills or []
@@ -178,8 +129,6 @@ class StopService(ConfidenceMatcherPipeline):
         want_stop = []
         skill_ids = []
 
-        # §4.1 candidates: response_mode holder first (most recent by
-        # definition), then recency-ordered active_handlers.
         active_skills = self._stop_candidates(message)
 
         if not active_skills:
@@ -187,26 +136,20 @@ class StopService(ConfidenceMatcherPipeline):
 
         event = Event()
 
-        # OVOS-CONVERSE-1 §4.2 round correlation: the round IS the utterance
-        # lifecycle, named by context.utterance_id (OVOS-PIPELINE-1 §9.1.1).
-        # The ping carries it by `forward` derivation and the pong carries it
-        # back by `reply` derivation — no skill-side action.
+        # the round is named by context.utterance_id (OVOS-PIPELINE-1 §9.1.1),
+        # which the ping and the pong both carry
         round_uid = message.context.get("utterance_id")
         round_session_id = SessionManager.get(message).session_id
 
         def handle_ack(msg: Message) -> None:
             """Record a skill's stop-ping pong, and signal ``event`` once
             every active skill has answered."""
-            nonlocal event, skill_ids
             skill_id = msg.data.get("skill_id")
             if not skill_id:
                 return  # guard against malformed pong messages
 
-            # A pong that cannot prove which question it answers never decides a
-            # round: discard pongs from an earlier (or foreign) lifecycle, or
-            # from a foreign session. When the round itself is unnamed the
-            # guard stands down, so a V0 caller that never entered through the
-            # orchestrator behaves as before.
+            # discard a pong from another lifecycle or session; an unnamed round
+            # (a caller that did not enter through the orchestrator) accepts every lifecycle
             if round_uid is not None and \
                     msg.context.get("utterance_id") != round_uid:
                 LOG.debug(f"discarding stale stop pong from '{skill_id}': "
@@ -220,10 +163,7 @@ class StopService(ConfidenceMatcherPipeline):
                           f"round session {round_session_id!r}")
                 return
 
-            # §4.2: a pong is valid only when it carries a `skill_id` string
-            # and a `can_handle` BOOLEAN — "a truthy non-boolean value MUST
-            # NOT be coerced to true". A missing or non-boolean `can_handle`
-            # leaves the responder not stoppable for this round.
+            # §4.2: only a boolean true `can_handle` makes the responder stoppable
             if all((skill_id not in want_stop,
                     msg.data.get("can_handle") is True,
                     skill_id in active_skills)):
@@ -243,9 +183,7 @@ class StopService(ConfidenceMatcherPipeline):
         # legacy emission (verified against the installed translator).
         self.bus.on(SpecMessage.STOP_PONG.value, handle_ack)
         try:
-            # §4.1 step 2 / §4.2: one `ovos.stop.ping` BROADCAST, derived via
-            # `reply` from the inbound utterance Message so it carries the
-            # inbound session_id and the utterance emitter's routing metadata.
+            # §4.1 step 2 / §4.2: one broadcast, derived with `reply` from the utterance Message
             self.bus.emit(message.reply(SpecMessage.STOP_PING.value))
             # Pre-spec compatibility: skills that predate the broadcast only
             # answer their own `<skill_id>.stop.ping`. Dropped in ovos-core
@@ -269,42 +207,22 @@ class StopService(ConfidenceMatcherPipeline):
 
         if not want_stop:
             return active_skills
-        # §4.1 selection must be deterministic: `want_stop` is built in PONG
-        # ARRIVAL order (parallel broadcast — the pings all go out together, so
-        # whichever skill answers fastest lands first), not recency order. The
-        # docstring/contract says the response_mode holder (or more generally
-        # the most-recent candidate) ranks first; re-sort by the candidate-list
-        # (recency) order that `active_skills` already encodes before picking,
-        # so the winner is always the most-recent stoppable candidate
-        # regardless of which one's pong happened to arrive first.
+        # §4.1: pongs arrive in any order, so select by the recency order of `active_skills`
         return sorted(want_stop, key=active_skills.index)
 
     def handle_stop_confirmation(self, message: Message) -> None:
-        """Force-terminate the in-flight interactions a targeted stop killed.
+        """Emit the kill signals that a confirmed targeted stop owes.
 
-        PIPELINE-1 §8 gives the handler-lifecycle trio to the orchestrator
-        alone — "the orchestrator alone emits ``.complete`` on normal return
-        or ``.error`` on exception, and that terminal event resolves the stop
-        round. The stop handler does not emit either event itself" (STOP-1
-        §4.3). This listener therefore only fires the kill signals the
-        pre-drain snapshot says are owed.
-
-        The ``.stop.response`` listener is bound permanently per skill_id
-        (``_targeted_stop``), so this fires for every round's response for
-        that skill, not just the one that just dispatched it. A response with
-        no matching ``(utterance_id, skill_id)`` snapshot is therefore a
-        no-op: either this skill_id was never targeted by a stop for this
-        round, or its snapshot was already consumed/evicted.
+        The §8 terminal is the orchestrator's (STOP-1 §4.3). The listener is
+        bound once per skill_id, so a response with no ``(utterance_id,
+        skill_id)`` snapshot is ignored.
         """
         skill_id = (message.data.get("skill_id") or
                     message.context.get("skill_id") or
                     message.msg_type.split(".stop.response")[0])
         utt_id = message.context.get("utterance_id")
         if not utt_id:
-            # no round to correlate against (a V0/direct-invocation caller
-            # that never entered through the orchestrator's §9.1.1 stamping)
-            # -- `_targeted_stop` never records a snapshot for this case
-            # either, so there is nothing to resolve.
+            # no round to correlate with; `_targeted_stop` recorded no snapshot
             return
         snapshot = self._pre_drain.pop((utt_id, skill_id), None)
         if snapshot is None:
@@ -330,17 +248,11 @@ class StopService(ConfidenceMatcherPipeline):
                 self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
 
     def _on_utterance_handled(self, message: Message) -> None:
-        """Evict every pending ``_pre_drain`` snapshot for a finished round.
+        """Drop the snapshots of a finished round (§9.5 end-marker).
 
-        ``ovos.utterance.handled`` (§9.5) is the universal end marker: exactly
-        one is emitted per utterance lifecycle, on every exit path (a
-        dispatched Match's §8 terminal, a discarded/blacklisted Match, no
-        Match at all). A snapshot still pending when its own round's end
-        marker fires can only belong to a Match that was never dispatched, or
-        was dispatched but never got a ``.stop.response`` back — either way
-        the round is over and the snapshot is stale. A dispatched, genuinely
-        answered stop is always popped by `handle_stop_confirmation` before
-        this fires, so this is a no-op for it.
+        An answered stop is popped by ``handle_stop_confirmation`` before
+        this. What remains belongs to a Match that was never dispatched or
+        never answered.
         """
         utt_id = message.context.get("utterance_id")
         if not utt_id:
@@ -352,41 +264,21 @@ class StopService(ConfidenceMatcherPipeline):
                        sess: Session, message: Message) -> IntentHandlerMatch:
         """Build the OVOS-STOP-1 §2 targeted ``<skill_id>:stop`` Match.
 
-        Drains the dispatch target from ``active_handlers`` and clears its
-        ``response_mode`` entry (§6.1/§6.2) via ``Match.updated_session``. The
-        §7.1 stamping push is suppressed for the reserved ``stop``
-        intent_name by the §7.3 registry, so the removal is the final state.
-
-        match() must not touch the live session: the orchestrator may still
-        discard this Match (blacklisted intent, missing required slots, a
-        dispatch exception) without ever consuming ``updated_session``, so the
-        drain is carried on a COPY and only lands on the live SessionManager
-        session if/when ``_dispatch_match`` actually commits it. The live
-        ``sess`` passed in is read but never mutated.
-
-        Recording the ``_pre_drain`` snapshot and binding the (permanent,
-        per-skill_id) ``.stop.response`` listener here, in ``match()``, is
-        allowed by OVOS-PIPELINE-1 §4.2: a plugin's own bus registrations and
-        internal bookkeeping are not dispatch actions. If this Match is later
-        discarded, the snapshot is stale but not permanently leaked — it is
-        keyed by ``message.context["utterance_id"]`` (§9.1.1, stamped by the
-        orchestrator at lifecycle entry and carried by every derived Message),
-        so it dies with that round's own §9.5 end marker (see
-        ``_on_utterance_handled``) regardless of what happens to this Match.
+        ``Match.updated_session`` is a copy of the session without the target
+        in ``active_handlers`` and ``response_mode`` (§6.1/§6.2). The live
+        ``sess`` is not changed: the orchestrator may still discard the Match.
+        The snapshot and the ``.stop.response`` listener set here are plugin
+        bookkeeping, which OVOS-PIPELINE-1 §4.2 permits in ``match()``.
         """
         LOG.debug(f"Telling skill to stop: {skill_id}")
         utt_id = message.context.get("utterance_id")
         if not utt_id:
-            # No round to key the snapshot by (a V0/direct-invocation caller
-            # that never entered through the orchestrator's §9.1.1 stamping).
-            # The stop still dispatches; it just loses the automatic
-            # get_response/converse kill signals.
+            # a caller that did not enter through the orchestrator: the stop
+            # still dispatches, without the get_response/converse kill signals
             LOG.debug(f"no utterance_id on the stop Match for '{skill_id}'; "
                       f"skipping the pre-drain snapshot")
         else:
-            # Captured before the drain: the post-drain session that reaches
-            # handle_stop_confirmation via the dispatch round-trip can no
-            # longer answer either question truthfully.
+            # read before the drain
             self._pre_drain[(utt_id, skill_id)] = PreDrainSnapshot(
                 was_active=sess.is_active(skill_id),
                 utt_state=(UtteranceState.RESPONSE
@@ -410,14 +302,8 @@ class StopService(ConfidenceMatcherPipeline):
     def _global_stop(self, utterance: str, sess: Session) -> IntentHandlerMatch:
         """Build the OVOS-STOP-1 §5 global ``<pipeline_id>:global_stop`` Match.
 
-        Carries a fully-cleaned ``updated_session`` (§5.2): ``active_handlers``
-        and ``converse_handlers`` emptied and ``response_mode`` removed, all
-        committed before dispatch.
-
-        Like ``_targeted_stop``, match() must not touch the live session: the
-        clear is carried on a COPY, never the live ``sess``, so a discarded
-        Match (blacklist/missing-slots/dispatch-exception) leaves the live
-        session untouched.
+        ``Match.updated_session`` is a copy of the session with ``active_handlers``,
+        ``converse_handlers`` and ``response_mode`` cleared (§5.2).
         """
         LOG.info(f"Emitting global stop, {len(sess.active_handlers)} active skills")
         drained = Session.deserialize(sess.serialize())

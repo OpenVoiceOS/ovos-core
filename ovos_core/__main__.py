@@ -12,11 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Daemon launched at startup to handle skill activities.
-
-The executable gets added to the bin directory when installed
-(see setup.py)
-"""
+"""The ``ovos-core`` skills service."""
 
 from ovos_bus_client import MessageBusClient
 from ovos_utils import wait_for_exit_signal
@@ -69,34 +65,15 @@ def main(alive_hook=on_alive, started_hook=on_started, ready_hook=on_ready,
 
         skill_manager.shutdown()
     finally:
-        # The listener runs on a daemon thread holding the configured port,
-        # so it does not keep the interpreter alive and nothing else frees
-        # the port. A raise in bus setup, in SkillManager construction or
-        # start, or in shutdown would otherwise leave it bound: the
-        # installed wrapper exits anyway, but an in-process caller that
-        # catches the error and retries would then fail to bind. Stopping
-        # it here also covers the raise-during-shutdown case the histogram
-        # endpoint is meant to survive. Safe with None (metrics disabled).
+        # The metrics listener is a daemon thread that holds its port. Stop it
+        # on every exit path, or an in-process caller that retries cannot bind.
+        # Safe with None (metrics disabled).
         stop_metrics_server(metrics_server)
 
-    # Stop the messagebus websocket thread and its event dispatcher before
-    # the interpreter starts tearing down. `bus.run_in_thread()` spawns a
-    # daemon thread that keeps receiving messages and dispatching them onto
-    # `bus.emitter`'s internal ThreadPoolExecutor for as long as the socket
-    # is open. If that thread is still alive when Python begins interpreter
-    # shutdown, an incoming message can call `emitter.emit()` -> `executor
-    # .submit()` after the executor has already been torn down, raising
-    # `RuntimeError: cannot schedule new futures after shutdown` from a
-    # background thread and leaving the process unable to exit cleanly
-    # (systemd then waits out the stop timeout and SIGKILLs it).
-    #
-    # `bus.close()` itself is fire-and-forget: it signals the run_forever
-    # loop to stop and closes the socket, but does not wait for the
-    # receiver thread to actually exit. We join that thread here, with a
-    # bounded timeout, to narrow the window further. This is not a
-    # guarantee the thread has fully stopped by the time we return (the
-    # join can time out), but it removes most of the residual race where a
-    # buffered inbound frame is still being dispatched during teardown.
+    # Stop the bus receiver thread before interpreter teardown. A message that
+    # arrives later reaches an executor that is already shut down, and the
+    # RuntimeError keeps the process from exiting cleanly. `bus.close()` does
+    # not wait for the thread, so join it with a bound.
     bus.close()
     if bus_thread is not None:
         bus_thread.join(timeout=3)

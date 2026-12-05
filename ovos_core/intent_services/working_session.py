@@ -1,25 +1,17 @@
-"""The session an utterance is being processed on, for as long as that utterance lasts.
+"""The working session of each utterance round (OVOS-SESSION-2 §2.2).
 
-OVOS-SESSION-2 §2.2 lets the orchestrator keep a transient cache of the
-session it is currently processing and forbids anything from treating such a
-cache as durable state. This module is that cache, and the whole of it.
+A transient cache, never durable state: a session is registered when its
+utterance enters the lifecycle (OVOS-PIPELINE-1 §6) and dropped when the
+lifecycle ends. The key is the §9.1.1 ``utterance_id``, which every Message
+derived from the utterance carries, so a handler frame that arrives mid-round
+finds the object the pipeline works on.
 
-The working session is registered when an utterance enters the lifecycle
-(OVOS-PIPELINE-1 §6) and dropped when the lifecycle terminates. It is keyed on
-the §9.1.1 ``utterance_id``, which every Message derived from the utterance
-carries, so a handler frame or a legacy context write arriving mid-round finds
-the same object the pipeline is working on, and nothing survives its round.
+Named sessions need this: the orchestrator keeps no state for them between
+utterances, so ``SessionManager.sessions`` never holds one. For the default
+session the working session is the stored object.
 
-Named sessions are why this exists. The orchestrator holds no state for them
-between utterances (§2.2), so ``SessionManager.sessions`` never contains one
-and a lookup there answers ``None``; the round's session lives here instead.
-For the default session the working session *is* the store (§5), so a lookup
-here and ``SessionManager.get_default_session()`` return the same object and
-either answer is correct.
-
-A message with no ``utterance_id`` belongs to no lifecycle. There is no
-working session for it — per §2.6 an out-of-lifecycle write has nowhere
-legitimate to land — and callers get ``None``.
+A Message with no ``utterance_id`` belongs to no lifecycle and has no
+working session.
 """
 from collections import OrderedDict
 from copy import deepcopy
@@ -43,16 +35,12 @@ _PRUNED_ENTRIES: "OrderedDict[str, Dict[str, dict]]" = OrderedDict()
 
 
 def raw_session_id(message: Message) -> Optional[str]:
-    """The ``session_id`` a Message's raw ``context.session`` carrier names,
-    without folding it through :class:`Session` (OVOS-SESSION-1 §2.5).
+    """The ``session_id`` of a Message's raw ``context.session`` carrier.
 
-    A missing/``None`` carrier is the default session (§2.1/§3.1). A carrier
-    that is present but not a JSON object is malformed: this returns ``None``
-    instead of raising or substituting the default session's identity, so a
-    correlation lookup keyed on it is dropped rather than misrouted. Use for
-    call sites that only need the id for correlation (dispatch tracking,
-    manifest scoping) — not for reading session content, which goes through
-    ``SessionManager``/``Session`` and its own ``MalformedSession`` handling.
+    A missing carrier is the default session (OVOS-SESSION-1 §2.1/§3.1). A
+    carrier that is not a JSON object is malformed (§2.5): this logs it and
+    returns ``None``, so a lookup keyed on the id is dropped, not misrouted.
+    For correlation only; session content goes through ``SessionManager``.
     """
     session = message.context.get("session")
     if session is None:
@@ -85,12 +73,9 @@ def open_round(message: Message, session: Session) -> None:
 def record_pruned(message: Message, entries: Dict[str, dict]) -> None:
     """Record the intent-context entries this round's pre-match prune removed.
 
-    OVOS-SESSION-2 §2.6 makes the round's decay authoritative over what a
-    handler carries back: an entry the prune dropped stays dropped even when
-    the handler's copy of the session predates the prune and still holds it.
-    The dropped *entry* is kept, not just its key, so that a handler re-arming
-    the same key with a fresh entry is told apart from one echoing the stale
-    one — only the echo is beaten by the decay.
+    The round's decay beats what a handler carries back (OVOS-SESSION-2 §2.6).
+    The dropped entry is kept, not only its key, so a handler that re-arms the
+    key with a fresh entry is told apart from one that echoes the stale entry.
     """
     uid = _utterance_id(message)
     if not uid:
