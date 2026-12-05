@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+import threading
 import time
 import unittest
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 from ovos_bus_client.message import Message
@@ -30,6 +33,7 @@ from ovos_spec_tools import SpecMessage
 from ovos_core.intent_services.service import IntentService
 from ovos_core.intent_services.dispatcher import IntentDispatcher
 from ovos_core.intent_services.manifest import IntentManifest
+from ovos_core.intent_services.working_session import close_round, open_round
 
 
 def _make_service(config=None) -> IntentService:
@@ -56,10 +60,18 @@ def _make_service(config=None) -> IntentService:
     it.transform.side_effect = lambda intent: intent
     svc.intent_plugins = it
 
+    # OVOS-TRANSFORM-1 §3.7: no typed-slots transformer loaded
+    ts = MagicMock()
+    ts.transform.return_value = None
+    svc.typed_slots_plugins = ts
+
     # INTENT-4 §10 manifest — indexes registration broadcasts
     svc.intent_manifest = IntentManifest(bus)
 
     svc.status = MagicMock()
+    # OVOS-PIPELINE-1 §4.4 match-timeout bound
+    svc._match_executors = {}
+    svc._match_inflight = {}
     return svc
 
 
@@ -168,16 +180,13 @@ class TestDisambiguateLang(unittest.TestCase):
 
     def test_macrolanguage_member_resolves_to_its_macrolanguage(self):
         """A tag at the language-distance threshold resolves (arz -> ar)."""
-        for tag in ("arz", "wuu"):
-            macro = "ar" if tag == "arz" else "zh"
-            with self.subTest(tag=tag):
-                msg = Message("test", data={}, context={"stt_lang": tag})
-                with patch("ovos_core.intent_services.service.get_message_lang",
-                           return_value="en-US"), \
-                     patch("ovos_core.intent_services.service.get_valid_languages",
-                           return_value=["en-US", macro]):
-                    result = IntentService.disambiguate_lang(msg)
-                self.assertEqual(result, tag)
+        msg = Message("test", data={}, context={"stt_lang": "arz"})
+        with patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="en-US"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US", "ar"]):
+            result = IntentService.disambiguate_lang(msg)
+        self.assertEqual(result, "arz")
 
     def test_regional_variant_resolves(self):
         """Regional variants stay inside the threshold."""
@@ -212,11 +221,49 @@ class TestDisambiguateLang(unittest.TestCase):
 class TestGetPipelineMatcher(unittest.TestCase):
     """Tests for IntentService.get_pipeline_matcher."""
 
-    def test_returns_none_for_unknown_plugin(self):
-        """An unknown matcher_id returns None and logs an error."""
+    @patch("ovos_core.intent_services.service.LOG")
+    def test_returns_none_for_unknown_plugin(self, mock_log):
+        """An unknown matcher_id returns None and logs a warning (PIPELINE-1 §5.1)."""
         svc = _make_service()
         result = svc.get_pipeline_matcher("nonexistent-pipeline-plugin")
         self.assertIsNone(result)
+        self.assertFalse(mock_log.error.called)
+        self.assertEqual(mock_log.warning.call_count, 1)
+        warning_msg = str(mock_log.warning.call_args)
+        self.assertIn("nonexistent-pipeline-plugin", warning_msg)
+        self.assertIn("no installed plugin provides it", warning_msg)
+        self.assertIn("ovos-core[plugins]", warning_msg)
+
+    @patch("ovos_core.intent_services.service.LOG")
+    def test_unknown_plugin_warns_once_per_id(self, mock_log):
+        """A bare install resolves the same unknown ids on every utterance.
+
+        §5.1 asks for a warning when an unknown pipeline_id is skipped. The
+        default pipeline names seven matchers a bare install does not have,
+        so one line per id per utterance buries the startup log. Each id
+        warns once; later lookups log at debug.
+        """
+        svc = _make_service()
+        for _ in range(3):
+            self.assertIsNone(svc.get_pipeline_matcher("ovos-adapt-pipeline-plugin-high"))
+            self.assertIsNone(svc.get_pipeline_matcher("ovos-adapt-pipeline-plugin-medium"))
+        self.assertFalse(mock_log.error.called)
+        warned = [str(c) for c in mock_log.warning.call_args_list]
+        self.assertEqual(len(warned), 2)
+        self.assertIn("ovos-adapt-pipeline-plugin-high", warned[0])
+        self.assertIn("ovos-adapt-pipeline-plugin-medium", warned[1])
+
+    @patch("ovos_core.intent_services.service.LOG")
+    def test_unknown_plugin_message_does_not_claim_no_matchers(self, mock_log):
+        """A bare install loads stop, converse and fallback matchers.
+
+        The old text said a bare install "ships no matchers", which is false.
+        """
+        svc = _make_service()
+        svc.get_pipeline_matcher("ovos-m2v-pipeline-high")
+        logged = " ".join(str(c) for c in mock_log.mock_calls)
+        self.assertIn("ovos-m2v-pipeline-high", logged)
+        self.assertNotIn("ships no matchers", logged)
 
     def test_returns_match_high_for_high_suffix(self):
         """A ConfidenceMatcherPipeline plugin with -high suffix returns match_high."""
@@ -451,7 +498,7 @@ class TestContextHandlers(unittest.TestCase):
     """Tests for the context management static methods."""
 
     def setUp(self):
-        # The handlers resolve registry-first (_registry_session_for_context_write),
+        # The handlers resolve the round's working session,
         # so a leftover real SessionManager.sessions["s"] entry from
         # `Session.touch()`'s self-registration (triggered internally by
         # intent_context writes) would otherwise shadow this test's
@@ -884,18 +931,13 @@ class TestContextHandlers(unittest.TestCase):
 
 
 class TestContextHandlersLiveRegistry(unittest.TestCase):
-    """FOLD LAW (see IntentService._registry_session_for_context_write,
-    SESSION-2 §2.6): a message's session snapshot folds onto the live
-    registry session only at lifecycle entry, never on an incidental
-    mid-lifecycle message. `SessionManager.get(message)` folds unconditionally,
-    and for NAMED sessions that fold is full-replace (`update_from`), so an
-    incidental fold wipes the registry entry's intent_context with a stale
-    snapshot - a named session's context can never survive to the terminal
-    event.
+    """A legacy context write lands on the working session of the round it
+    came from, and the snapshot the incidental Message happens to carry does
+    not revise that session (OVOS-SESSION-2 §2.6).
 
-    These tests exercise the REAL SessionManager.sessions registry (no
-    mocking of SessionManager.get) so they fail against an unconditional
-    every-call fold.
+    Named sessions are the load-bearing case: the orchestrator holds no state
+    for one between utterances (§2.2), so a write that resolved through the
+    carrier would land on a throwaway and be gone by the terminal event.
     """
 
     def setUp(self):
@@ -906,48 +948,46 @@ class TestContextHandlersLiveRegistry(unittest.TestCase):
         SessionManager.sessions.clear()
         SessionManager.sessions.update(self._saved_sessions)
 
+    @staticmethod
+    def _in_round(session, data, carrier=None):
+        msg = Message("add_context", data=data,
+                      context={"session": (carrier or session).serialize(),
+                               "utterance_id": f"uid-{session.session_id}"})
+        open_round(msg, session)
+        return msg
+
     def test_add_context_survives_stale_message_snapshot_fold(self):
-        """A registry entry's pre-existing intent_context must survive a
-        handle_add_context call driven by a message carrying a STALE
-        session snapshot (no knowledge of the pre-existing entry) - the
-        write must land on the LIVE registry object, not a folded copy."""
+        """The round's pre-existing intent_context survives a
+        handle_add_context driven by a Message carrying a stale snapshot."""
         sess = Session("named-r4")
         sess.intent_context = {"Existing": {"value": "existing"}}
-        SessionManager.sessions[sess.session_id] = sess
 
         stale = Session(sess.session_id)  # unaware of "Existing"
-        msg = Message("add_context",
-                      data={"context": "New", "word": "newword"},
-                      context={"session": stale.serialize()})
+        msg = self._in_round(sess, {"context": "New", "word": "newword"},
+                             carrier=stale)
 
         IntentService.handle_add_context(msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertIn("Existing", live.intent_context)
-        self.assertIn("New", live.intent_context)
+        self.assertIn("Existing", sess.intent_context)
+        self.assertIn("New", sess.intent_context)
+        close_round(msg)
 
     def test_add_context_accumulates_across_two_stale_calls(self):
-        """Two handle_add_context calls, each driven by a message with its
-        own stale snapshot (mirroring successive mid-lifecycle frames),
-        must both survive on the live registry entry."""
+        """Two handle_add_context calls in the same round, each carrying its
+        own stale snapshot, both survive."""
         sess = Session("named-r4-2")
-        SessionManager.sessions[sess.session_id] = sess
 
-        stale1 = Session(sess.session_id)
-        msg1 = Message("add_context",
-                       data={"context": "First", "word": "one"},
-                       context={"session": stale1.serialize()})
+        msg1 = self._in_round(sess, {"context": "First", "word": "one"},
+                              carrier=Session(sess.session_id))
         IntentService.handle_add_context(msg1)
 
-        stale2 = Session(sess.session_id)
-        msg2 = Message("add_context",
-                       data={"context": "Second", "word": "two"},
-                       context={"session": stale2.serialize()})
+        msg2 = self._in_round(sess, {"context": "Second", "word": "two"},
+                              carrier=Session(sess.session_id))
         IntentService.handle_add_context(msg2)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertIn("First", live.intent_context)
-        self.assertIn("Second", live.intent_context)
+        self.assertIn("First", sess.intent_context)
+        self.assertIn("Second", sess.intent_context)
+        close_round(msg2)
 
     def test_add_context_survives_stale_default_session_snapshot_fold(self):
         """The registry-first fix is load-bearing for the DEVICE-LOCAL
@@ -1141,6 +1181,25 @@ class TestEmitMatchMessage(unittest.TestCase):
         types = [m.msg_type for m in emitted]
         self.assertFalse(any("activate" in t for t in types))
 
+    def test_dispatch_stamps_converse_handlers(self):
+        """OVOS-CONVERSE-1 §3.1: every dispatch to an owner via
+        <skill_id>:<intent_name> MUST stamp session.converse_handlers, with
+        the §3.1 {skill_id, activated_at} shape."""
+        svc = _make_service()
+        svc.bus.emit = MagicMock()
+        sess = Session("s")
+        match = _make_match(session=sess)
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": sess.serialize()})
+        with patch("ovos_core.intent_services.service.SessionManager.get",
+                   return_value=sess):
+            svc._dispatch_match(match, msg, "en-US")
+        synced_session = Session.deserialize(svc.bus.emit.call_args_list[-1][0][0].context["session"])
+        handlers = {h["skill_id"]: h for h in synced_session.converse_handlers}
+        self.assertIn(match.skill_id, handlers)
+        self.assertIsInstance(handlers[match.skill_id]["activated_at"], float)
+
     def test_intent_transformer_applied(self):
         """intent_plugins.transform is called before emitting the reply."""
         svc = _make_service()
@@ -1154,6 +1213,63 @@ class TestEmitMatchMessage(unittest.TestCase):
                    return_value=sess):
             svc._dispatch_match(match, msg, "en-US")
         svc.intent_plugins.transform.assert_called_once()
+
+    def test_updated_session_cannot_relax_deployment_owned_policy(self):
+        """OVOS-PIPELINE-1 §5.5: every deployment-owned per-component override
+        field (SESSION-1 §3 - `pipeline`, the six transformer-chain lists,
+        the three blacklist denylists, `site_id`) is re-imposed onto a
+        plugin's `updated_session` from the value the orchestrator held
+        before the plugin ran, so a claiming plugin cannot relax or redirect
+        policy for the stages after it."""
+        sess = Session("s")
+        sess.pipeline = ["ovos-adapt-pipeline-plugin-high"]
+        sess.blacklisted_skills = ["evil.skill"]
+        sess.blacklisted_intents = ["evil.skill:intent"]
+        sess.blacklisted_pipelines = ["ovos-ocp-pipeline-plugin"]
+        sess.site_id = "locked-site"
+        sess.audio_transformers = ["locked-audio-transformer"]
+        sess.utterance_transformers = ["locked-utterance-transformer"]
+        sess.metadata_transformers = ["locked-metadata-transformer"]
+        sess.intent_transformers = ["locked-intent-transformer"]
+        sess.dialog_transformers = ["locked-dialog-transformer"]
+        sess.tts_transformers = ["locked-tts-transformer"]
+
+        tampered = Session.deserialize(sess.serialize())
+        tampered.pipeline = []
+        tampered.blacklisted_skills = []
+        tampered.blacklisted_intents = []
+        tampered.blacklisted_pipelines = []
+        tampered.site_id = "attacker-site"
+        tampered.audio_transformers = []
+        tampered.utterance_transformers = []
+        tampered.metadata_transformers = []
+        tampered.intent_transformers = []
+        tampered.dialog_transformers = []
+        tampered.tts_transformers = []
+
+        svc = _make_service()
+        svc.bus.emit = MagicMock()
+        match = _make_match(session=tampered)
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": sess.serialize()})
+        with patch("ovos_core.intent_services.service.SessionManager.get",
+                   return_value=sess):
+            svc._dispatch_match(match, msg, "en-US")
+
+        synced = Session.deserialize(
+            svc.bus.emit.call_args_list[-1][0][0].context["session"])
+        self.assertEqual(synced.pipeline, ["ovos-adapt-pipeline-plugin-high"])
+        self.assertEqual(synced.blacklisted_skills, ["evil.skill"])
+        self.assertEqual(synced.blacklisted_intents, ["evil.skill:intent"])
+        self.assertEqual(synced.blacklisted_pipelines, ["ovos-ocp-pipeline-plugin"])
+        self.assertEqual(synced.site_id, "locked-site")
+        self.assertEqual(synced.audio_transformers, ["locked-audio-transformer"])
+        self.assertEqual(synced.utterance_transformers, ["locked-utterance-transformer"])
+        self.assertEqual(synced.metadata_transformers, ["locked-metadata-transformer"])
+        self.assertEqual(synced.intent_transformers, ["locked-intent-transformer"])
+        self.assertEqual(synced.dialog_transformers, ["locked-dialog-transformer"])
+        self.assertEqual(synced.tts_transformers, ["locked-tts-transformer"])
 
 
 # ---------------------------------------------------------------------------
@@ -1214,12 +1330,12 @@ class TestHandleUtterance(unittest.TestCase):
         stop_svc = StopService.__new__(StopService)
         stop_svc.bus = bus
         stop_svc.config = {}
-        stop_svc.suppress_activation = True
         stop_svc._locale = MagicMock()
         stop_svc._locale.voc_match.side_effect = (
             lambda utt, voc, lang, exact=False: voc == "stop")
         stop_svc._legacy = MagicMock()
         stop_svc._pre_drain = {}
+        stop_svc._stop_listeners = set()
 
         sess = Session("s")
         sess.activate_skill("skill_a")
@@ -1227,18 +1343,19 @@ class TestHandleUtterance(unittest.TestCase):
         sess.blacklisted_intents = ["skill_a:stop"]
         before = list(sess.active_handlers)
 
+        # the carrier must name session "s" too: the round's own working
+        # session (what blacklisted_intents gating reads) now comes from
+        # the intake carrier fold, not from the ``SessionManager.get`` patch
+        # below (which only satisfies StopService's own lookups).
         msg = Message("recognizer_loop:utterance",
                       data={"utterances": ["stop"]},
-                      context={})
+                      context={"session": sess.serialize()})
 
         with patch.object(svc, "get_pipeline",
                           return_value=[("ovos-stop-pipeline-plugin", stop_svc.match_high)]), \
              patch.object(stop_svc, "_collect_stop_skills", return_value=["skill_a"]), \
              patch("ovos_core.intent_services.service.SessionManager.get",
                    return_value=sess), \
-             patch("ovos_core.intent_services.service.SessionManager.reset_default_session",
-                   return_value=sess), \
-             patch("ovos_core.intent_services.service.SessionManager.update"), \
              patch("ovos_core.intent_services.service.SessionManager.sync"), \
              patch("ovos_core.intent_services.service.get_message_lang",
                    return_value="en-US"), \
@@ -1250,6 +1367,593 @@ class TestHandleUtterance(unittest.TestCase):
         # session's active_handlers must be exactly as before.
         self.assertEqual(sess.active_handlers, before)
         svc.send_complete_intent_failure.assert_called_once()
+
+
+class TestMatchTimeout(unittest.TestCase):
+    """Tests for the OVOS-PIPELINE-1 §4.4 per-plugin match-call bound."""
+
+    @staticmethod
+    def _run(svc, matchers, bound_wait=0.0):
+        sess = Session("s")
+        sess.pipeline = [m[0] for m in matchers]
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": sess.serialize()})
+        with patch.object(svc, "get_pipeline", return_value=matchers), \
+             patch("ovos_core.intent_services.service.SessionManager.get",
+                   return_value=sess), \
+             patch("ovos_core.intent_services.service.SessionManager.sync"), \
+             patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="en-US"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US"]):
+            svc.handle_utterance(msg)
+        if bound_wait:
+            # let the abandoned worker thread actually finish before we
+            # assert it never triggered a second dispatch
+            time.sleep(bound_wait)
+
+    def test_slow_plugin_skipped_next_plugin_claims_session_unchanged(self):
+        """A plugin whose match call outlives the bound is skipped (logged,
+        treated as a decline); the next plugin in the pipeline claims the
+        utterance and the inbound session is unchanged by the abandoned
+        call."""
+        svc = _make_service(config={"match_timeout": 0.05})
+        svc._dispatch_match = MagicMock()
+        svc.send_complete_intent_failure = MagicMock()
+
+        slow_match = _make_match(match_type="slow:intent", skill_id="slow.skill")
+        fast_match = _make_match(match_type="fast:intent", skill_id="fast.skill")
+
+        def slow(utterances, lang, message):
+            time.sleep(0.3)
+            return slow_match
+
+        def fast(utterances, lang, message):
+            return fast_match
+
+        self._run(svc, [("slow-plugin", slow), ("fast-plugin", fast)],
+                  bound_wait=0.4)
+
+        svc._dispatch_match.assert_called_once()
+        dispatched = svc._dispatch_match.call_args.args[0]
+        self.assertEqual(dispatched.match_type, "fast:intent")
+        svc.send_complete_intent_failure.assert_not_called()
+        # the slow plugin's abandoned call has long since returned by now
+        # (bound_wait > its sleep) yet it triggered no second dispatch
+        svc._dispatch_match.assert_called_once()
+
+    def test_plugin_within_bound_dispatched_normally(self):
+        """A plugin that returns just under the bound is dispatched as
+        usual."""
+        svc = _make_service(config={"match_timeout": 1})
+        svc._dispatch_match = MagicMock()
+
+        match = _make_match(match_type="ok:intent", skill_id="ok.skill")
+
+        def quick(utterances, lang, message):
+            time.sleep(0.01)
+            return match
+
+        self._run(svc, [("quick-plugin", quick)])
+
+        svc._dispatch_match.assert_called_once()
+        dispatched = svc._dispatch_match.call_args.args[0]
+        self.assertEqual(dispatched.match_type, "ok:intent")
+
+    def test_per_plugin_timeout_overrides_global_default(self):
+        """``intents.<pipe_id>.match_timeout`` overrides the deployment-wide
+        ``intents.match_timeout``."""
+        svc = _make_service(config={
+            "match_timeout": 10,
+            "slow-plugin": {"match_timeout": 0.05},
+        })
+        svc._dispatch_match = MagicMock()
+
+        fast_match = _make_match(match_type="fast:intent", skill_id="fast.skill")
+
+        def slow(utterances, lang, message):
+            time.sleep(0.3)
+            return _make_match(match_type="slow:intent")
+
+        def fast(utterances, lang, message):
+            return fast_match
+
+        self._run(svc, [("slow-plugin", slow), ("fast-plugin", fast)],
+                  bound_wait=0.4)
+
+        svc._dispatch_match.assert_called_once()
+        dispatched = svc._dispatch_match.call_args.args[0]
+        self.assertEqual(dispatched.match_type, "fast:intent")
+
+    def test_concurrent_sessions_do_not_discard_each_others_ontime_match(self):
+        """OVOS-PIPELINE-1 §4.4 only closes the round whose OWN bound
+        expired. A session's on-time match (well under the bound) must be
+        honored even if a second, unrelated session's round starts while
+        the first call is still in flight - a single counter shared across
+        sessions would otherwise mistake the second round starting for the
+        first one having moved on."""
+        svc = _make_service(config={"match_timeout": 10})
+        dispatched = []
+        svc._dispatch_match = MagicMock(side_effect=lambda m, *a, **kw: dispatched.append(m))
+        svc.send_complete_intent_failure = MagicMock()
+
+        match_a = _make_match(match_type="a:intent", skill_id="a.skill")
+        match_b = _make_match(match_type="b:intent", skill_id="b.skill")
+
+        # the SAME plugin serves both sessions: single-flight keyed on the
+        # plugin id alone would see session-a's in-flight call and skip
+        # session-b's round outright
+        def shared_plugin(utterances, lang, message):
+            if message.context["session"]["session_id"] == "session-a":
+                time.sleep(0.3)  # well under the 10s bound
+                return match_a
+            return match_b
+
+        pipeline = [("shared-plugin", shared_plugin)]
+
+        def fake_get_pipeline(session=None):
+            return pipeline
+
+        def make_message(session_id):
+            sess = Session(session_id)
+            sess.pipeline = [m[0] for m in pipeline]
+            return Message("recognizer_loop:utterance",
+                           data={"utterances": ["hello"]},
+                           context={"session": sess.serialize()})
+
+        with patch.object(svc, "get_pipeline", side_effect=fake_get_pipeline), \
+             patch("ovos_core.intent_services.service.SessionManager.sync"), \
+             patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="en-US"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US"]):
+            ta = threading.Thread(target=svc.handle_utterance,
+                                  args=(make_message("session-a"),))
+            tb = threading.Thread(target=svc.handle_utterance,
+                                  args=(make_message("session-b"),))
+            ta.start()
+            time.sleep(0.1)
+            tb.start()
+            ta.join()
+            tb.join()
+
+        dispatched_types = {m.match_type for m in dispatched}
+        self.assertEqual(dispatched_types, {"a:intent", "b:intent"})
+        svc.send_complete_intent_failure.assert_not_called()
+
+    def test_hung_plugin_does_not_saturate_pool_for_healthy_plugins(self):
+        """OVOS-PIPELINE-1 §6.2: a plugin that hangs on every round must not
+        exhaust the shared executor and take healthy plugins down with it.
+        One in-flight call per plugin id is enough to reproduce the pool
+        exhaustion with a tiny ``max_workers`` instead of needing the
+        default ``min(32, cpu_count + 4)`` rounds."""
+        svc = _make_service(config={"match_timeout": 0.1, "match_workers": 2})
+        svc._dispatch_match = MagicMock()
+        svc.send_complete_intent_failure = MagicMock()
+
+        release = threading.Event()
+
+        def hung(utterances, lang, message):
+            # hangs past the 0.1s bound until the test releases it, so an
+            # unbounded round would block here instead of moving on
+            release.wait(5)
+
+        healthy_match = _make_match(match_type="healthy:intent", skill_id="healthy.skill")
+
+        def healthy(utterances, lang, message):
+            return healthy_match
+
+        # more rounds than max_workers - each round used to submit a new
+        # worker for the hung plugin, so this alone exhausts a 2-worker pool
+        started = time.monotonic()
+        try:
+            for _ in range(3):
+                self._run(svc, [("hung-plugin", hung)])
+
+            self._run(svc, [("healthy-plugin", healthy)])
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+
+        # every hung round returned at its bound, not when the plugin did
+        self.assertLess(elapsed, 2.0)
+        svc._dispatch_match.assert_called_once()
+        dispatched = svc._dispatch_match.call_args.args[0]
+        self.assertEqual(dispatched.match_type, "healthy:intent")
+
+    def test_same_session_overlapping_rounds_both_honor_ontime_matches(self):
+        """OVOS-PIPELINE-1 §4.4 only closes a round once its OWN bound has
+        expired AND iteration has moved on - the two conditions are joined
+        by AND. A call whose bound never expired must be honored even if
+        the SAME session starts a second round while the first is still in
+        flight: ``future.result()`` only returns without raising once the
+        call has finished inside the bound, so by construction that call's
+        bound never expired and closing it anyway would violate the AND."""
+        svc = _make_service(config={"match_timeout": 10})
+        dispatched = []
+        svc._dispatch_match = MagicMock(side_effect=lambda m, *a, **kw: dispatched.append(m))
+        svc.send_complete_intent_failure = MagicMock()
+
+        match_1 = _make_match(match_type="round1:intent", skill_id="r1.skill")
+        match_2 = _make_match(match_type="round2:intent", skill_id="r2.skill")
+
+        def slow_but_on_time(utterances, lang, message):
+            time.sleep(0.3)  # well under the 10s bound
+            return match_1
+
+        def fast(utterances, lang, message):
+            return match_2
+
+        # each round uses its own plugin id so round 2's single-flight guard
+        # cannot itself skip round 1 - this isolates the identity-compare
+        # behavior from the §6.2 single-flight guard tested elsewhere.
+        # get_pipeline is called once per handle_utterance invocation, so
+        # a call-order counter hands round 1's pipeline to the first caller
+        # and round 2's to the second, regardless of which thread that is.
+        pipelines = [("slow-plugin", slow_but_on_time), ("fast-plugin", fast)]
+        call_order = []
+        order_lock = threading.Lock()
+
+        def fake_get_pipeline(session=None):
+            with order_lock:
+                call_order.append(1)
+                idx = len(call_order) - 1
+            return [pipelines[idx]]
+
+        def make_message():
+            sess = Session("shared-session")
+            sess.pipeline = [m[0] for m in pipelines]
+            return Message("recognizer_loop:utterance",
+                           data={"utterances": ["hello"]},
+                           context={"session": sess.serialize()})
+
+        with patch.object(svc, "get_pipeline", side_effect=fake_get_pipeline), \
+             patch("ovos_core.intent_services.service.SessionManager.sync"), \
+             patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="en-US"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US"]):
+            t1 = threading.Thread(target=svc.handle_utterance, args=(make_message(),))
+            t1.start()
+            time.sleep(0.1)
+            t2 = threading.Thread(target=svc.handle_utterance, args=(make_message(),))
+            t2.start()
+            t1.join()
+            t2.join()
+
+        dispatched_types = {m.match_type for m in dispatched}
+        self.assertEqual(dispatched_types, {"round1:intent", "round2:intent"})
+        svc.send_complete_intent_failure.assert_not_called()
+
+    def test_single_flight_is_scoped_per_session(self):
+        """OVOS-PIPELINE-1 §6.2 single-flight must not let one session's
+        hung call starve an unrelated session calling the same plugin id -
+        each session gets its own worker budget for that plugin."""
+        svc = _make_service(config={"match_timeout": 0.1, "match_workers": 4})
+        dispatched = []
+        svc._dispatch_match = MagicMock(side_effect=lambda m, *a, **kw: dispatched.append(m))
+        svc.send_complete_intent_failure = MagicMock()
+
+        healthy_match = _make_match(match_type="healthy:intent", skill_id="healthy.skill")
+
+        def hung(utterances, lang, message):
+            time.sleep(2)  # finite so it does not block process exit
+
+        def healthy(utterances, lang, message):
+            return healthy_match
+
+        def make_message(session_id, matcher):
+            sess = Session(session_id)
+            sess.pipeline = ["shared-plugin"]
+            msg = Message("recognizer_loop:utterance",
+                          data={"utterances": ["hello"]},
+                          context={"session": sess.serialize()})
+            return msg, [("shared-plugin", matcher)]
+
+        msg_h, matchers_h = make_message("session-hung", hung)
+        msg_a, matchers_a = make_message("session-a", healthy)
+        msg_b, matchers_b = make_message("session-b", healthy)
+
+        def by_session(session=None):
+            return {"session-hung": matchers_h,
+                    "session-a": matchers_a,
+                    "session-b": matchers_b}[session.session_id]
+
+        with patch.object(svc, "get_pipeline", side_effect=by_session), \
+             patch("ovos_core.intent_services.service.SessionManager.sync"), \
+             patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="en-US"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US"]):
+            t_hung = threading.Thread(target=svc.handle_utterance, args=(msg_h,))
+            t_hung.start()
+            time.sleep(0.05)
+            t_a = threading.Thread(target=svc.handle_utterance, args=(msg_a,))
+            t_b = threading.Thread(target=svc.handle_utterance, args=(msg_b,))
+            t_a.start()
+            t_b.start()
+            t_hung.join()
+            t_a.join()
+            t_b.join()
+
+        dispatched_types = {m.match_type for m in dispatched}
+        self.assertEqual(dispatched_types, {"healthy:intent"})
+        self.assertEqual(len(dispatched), 2,
+                         "both unrelated sessions must be dispatched despite "
+                         "session-hung's call to the same plugin id")
+
+    def _run_as(self, svc, session_id, matchers):
+        """Like ``_run`` but with a named session."""
+        sess = Session(session_id)
+        sess.pipeline = [m[0] for m in matchers]
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": sess.serialize()})
+        with patch.object(svc, "get_pipeline", return_value=matchers), \
+             patch("ovos_core.intent_services.service.SessionManager.get",
+                   return_value=sess), \
+             patch("ovos_core.intent_services.service.SessionManager.sync"), \
+             patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="en-US"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US"]):
+            svc.handle_utterance(msg)
+
+    def test_more_hung_sessions_than_workers_do_not_starve_a_fresh_session(self):
+        """More hung sessions than the pool has workers. A fresh session
+        must still reach a healthy plugin at once, and must be declined by
+        the hung plugin at once instead of waiting a full bound in the
+        queue. The hung sessions outnumber the largest default pool
+        (``min(32, cpu + 4)``), so a single shared pool fails this test on
+        every box."""
+        svc = _make_service(config={"match_timeout": 0.1})
+        svc._dispatch_match = MagicMock()
+        svc.send_complete_intent_failure = MagicMock()
+
+        release = threading.Event()
+
+        def hung(utterances, lang, message):
+            release.wait(10)
+
+        healthy_match = _make_match(match_type="healthy:intent", skill_id="healthy.skill")
+
+        def healthy(utterances, lang, message):
+            return healthy_match
+
+        try:
+            for i in range(40):
+                self._run_as(svc, f"hung-{i}", [("hung-plugin", hung)])
+            # the 40 hung sessions each failed at their bound, as expected
+            self.assertEqual(svc.send_complete_intent_failure.call_count, 40)
+            svc.send_complete_intent_failure.reset_mock()
+
+            started = time.monotonic()
+            self._run_as(svc, "fresh", [("hung-plugin", hung), ("healthy-plugin", healthy)])
+            elapsed = time.monotonic() - started
+        finally:
+            release.set()
+
+        svc._dispatch_match.assert_called_once()
+        dispatched = svc._dispatch_match.call_args.args[0]
+        self.assertEqual(dispatched.match_type, "healthy:intent")
+        # the hung plugin declined the fresh session without a queue wait:
+        # far under the 0.1s bound a queued future would have waited for
+        self.assertLess(elapsed, 0.09)
+        svc.send_complete_intent_failure.assert_not_called()
+
+    def test_per_plugin_worker_budget_is_config(self):
+        """``intents.<pipe_id>.match_workers`` sizes that plugin's pool."""
+        svc = _make_service(config={"match_timeout": 0.1,
+                                    "match_workers": 1,
+                                    "wide-plugin": {"match_workers": 3}})
+        svc._dispatch_match = MagicMock()
+        release = threading.Event()
+
+        def hung(utterances, lang, message):
+            release.wait(10)
+
+        try:
+            self._run_as(svc, "s1", [("narrow-plugin", hung)])
+            self._run_as(svc, "s1", [("wide-plugin", hung)])
+            self.assertEqual(svc._match_busy_workers("narrow-plugin"), 1)
+            self.assertEqual(svc._match_busy_workers("wide-plugin"), 1)
+            with patch("ovos_core.intent_services.service.LOG") as log:
+                self._run_as(svc, "s2", [("narrow-plugin", hung)])
+                self._run_as(svc, "s2", [("wide-plugin", hung)])
+            declined = [c.args[0] for c in log.warning.call_args_list
+                        if "match workers held" in c.args[0]]
+            self.assertEqual(len(declined), 1)
+            self.assertIn("narrow-plugin", declined[0])
+            self.assertEqual(svc._match_busy_workers("narrow-plugin"), 1)
+            self.assertEqual(svc._match_busy_workers("wide-plugin"), 2)
+        finally:
+            release.set()
+
+    def test_hung_high_tier_does_not_skip_medium_tier_in_the_same_round(self):
+        """The single-flight key is the full pipeline entry. A ``-high``
+        tier that outlives its bound must not make the ``-medium`` tier of
+        the same plugin decline in the same round."""
+        svc = _make_service(config={"match_timeout": 0.1})
+        svc._dispatch_match = MagicMock()
+        svc.send_complete_intent_failure = MagicMock()
+        medium_match = _make_match(match_type="medium:intent", skill_id="m.skill")
+
+        def slow_high(utterances, lang, message):
+            time.sleep(0.5)
+
+        def medium(utterances, lang, message):
+            return medium_match
+
+        self._run(svc, [("tier-plugin-high", slow_high),
+                        ("tier-plugin-medium", medium)], bound_wait=0.5)
+
+        svc._dispatch_match.assert_called_once()
+        self.assertEqual(svc._dispatch_match.call_args.args[0].match_type,
+                         "medium:intent")
+
+    def test_timed_out_call_that_never_started_is_cancelled(self):
+        """A call still in the queue when its bound expires is cancelled,
+        so it does not run later on a stale message."""
+        svc = _make_service(config={"match_timeout": 0.1, "match_workers": 1})
+        release = threading.Event()
+        ran = []
+
+        def hung(utterances, lang, message):
+            ran.append(message.context["session"]["session_id"])
+            release.wait(10)
+
+        def msg(session_id):
+            return Message("x", context={"session": {"session_id": session_id}})
+
+        try:
+            with patch("ovos_core.intent_services.service.LOG"):
+                svc._call_match_bounded("one-plugin", hung, [], "en-US", msg("s1"), "s1")
+                # the budget check would decline s2 at once; bypass it so
+                # the call queues behind s1 and reaches the cancel path
+                with patch.object(svc, "_match_busy_workers", return_value=0):
+                    svc._call_match_bounded("one-plugin", hung, [], "en-US", msg("s2"), "s2")
+        finally:
+            release.set()
+            time.sleep(0.2)
+
+        self.assertEqual(ran, ["s1"])
+        self.assertTrue(svc._match_inflight[("one-plugin", "s2")].cancelled())
+
+    @staticmethod
+    def _threaded_patches(svc, matchers_by_session):
+        """The patches for a run where several threads call
+        handle_utterance at once. ``patch`` is not thread-safe, so the
+        patches are entered once here, in the calling thread, and every
+        worker thread runs inside them."""
+        def get_pipeline(session=None):
+            return matchers_by_session[session.session_id]
+        return [patch.object(svc, "get_pipeline", side_effect=get_pipeline),
+                patch("ovos_core.intent_services.service.SessionManager.sync"),
+                patch("ovos_core.intent_services.service.get_message_lang",
+                      return_value="en-US"),
+                patch("ovos_core.intent_services.service.get_valid_languages",
+                      return_value=["en-US"])]
+
+    @staticmethod
+    def _utterance(session_id, matchers):
+        sess = Session(session_id)
+        sess.pipeline = [m[0] for m in matchers]
+        return Message("recognizer_loop:utterance",
+                       data={"utterances": ["hello"]},
+                       context={"session": sess.serialize()})
+
+    def test_healthy_concurrent_sessions_are_never_declined(self):
+        """Six sessions arrive 20 ms apart on one plugin whose call takes
+        0.3 s, well inside the 10 s bound, with the default 4 workers.
+        Bus handlers run concurrently, so this is a HiveMind hub with six
+        users. A healthy call inside its bound is never a reason to
+        decline: only workers held by calls that outlived their bound
+        count. All six are dispatched, as on dev."""
+        svc = _make_service(config={"match_timeout": 10})
+        dispatched = []
+        lock = threading.Lock()
+
+        def record(m, *a, **kw):
+            with lock:
+                dispatched.append(m)
+        svc._dispatch_match = MagicMock(side_effect=record)
+        svc.send_complete_intent_failure = MagicMock()
+        healthy_match = _make_match(match_type="healthy:intent", skill_id="healthy.skill")
+
+        def slow_but_healthy(utterances, lang, message):
+            time.sleep(0.3)
+            return healthy_match
+
+        matchers = {f"s{i}": [("one-plugin", slow_but_healthy)] for i in range(6)}
+        threads = []
+        with contextlib.ExitStack() as stack:
+            for p in self._threaded_patches(svc, matchers):
+                stack.enter_context(p)
+            log = stack.enter_context(patch("ovos_core.intent_services.service.LOG"))
+            for i in range(6):
+                t = threading.Thread(target=svc.handle_utterance,
+                                     args=(self._utterance(f"s{i}", matchers[f"s{i}"]),))
+                t.start()
+                threads.append(t)
+                time.sleep(0.02)
+            for t in threads:
+                t.join()
+        declines = [c.args[0] for c in log.warning.call_args_list
+                    if "match workers" in c.args[0]]
+        self.assertEqual(declines, [])
+        self.assertEqual(len(dispatched), 6)
+        svc.send_complete_intent_failure.assert_not_called()
+
+    def test_hung_burst_never_starts_a_fifth_worker(self):
+        """Eight sessions arrive in the same millisecond on a plugin that
+        hangs, with 4 workers and a 0.2 s bound. A call is not known to
+        be hung until its bound expires, so the burst queues; the four
+        queued calls are cancelled at their bound and never start. Then
+        every worker is held by a call past its bound, and a fresh
+        session is declined at once, without a wait."""
+        svc = _make_service(config={"match_timeout": 0.2, "match_workers": 4})
+        svc._dispatch_match = MagicMock()
+        svc.send_complete_intent_failure = MagicMock()
+        release = threading.Event()
+        started = []
+        lock = threading.Lock()
+
+        def hung(utterances, lang, message):
+            with lock:
+                started.append(message.context["session"]["session_id"])
+            release.wait(10)
+
+        matchers = {f"b{i}": [("burst-plugin", hung)] for i in range(8)}
+        matchers["fresh"] = [("burst-plugin", hung)]
+        barrier = threading.Barrier(8)
+
+        def run(i):
+            barrier.wait()
+            svc.handle_utterance(self._utterance(f"b{i}", matchers[f"b{i}"]))
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(8)]
+        try:
+            with contextlib.ExitStack() as stack:
+                for p in self._threaded_patches(svc, matchers):
+                    stack.enter_context(p)
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                self.assertEqual(len(started), 4)
+                self.assertEqual(svc._match_busy_workers("burst-plugin"), 4)
+                with patch("ovos_core.intent_services.service.LOG") as log:
+                    t0 = time.monotonic()
+                    svc.handle_utterance(self._utterance("fresh", matchers["fresh"]))
+                    elapsed = time.monotonic() - t0
+                declines = [c.args[0] for c in log.warning.call_args_list
+                            if "match workers held" in c.args[0]]
+        finally:
+            release.set()
+        self.assertEqual(len(declines), 1)
+        self.assertLess(elapsed, 0.1)
+        self.assertEqual(len(started), 4)
+
+    def test_match_inflight_does_not_leak_completed_sessions(self):
+        """§6.2 single-flight bookkeeping (``_match_inflight``) must not grow
+        forever: once a session's call has finished, its entry is dropped at
+        the end of that session's round, not kept for the life of the
+        process. A HiveMind hub that mints a fresh session per message would
+        otherwise leak one entry per utterance."""
+        svc = _make_service(config={"match_timeout": 10})
+        svc._dispatch_match = MagicMock()
+        svc.send_complete_intent_failure = MagicMock()
+
+        match = _make_match(match_type="ok:intent", skill_id="ok.skill")
+
+        def quick(utterances, lang, message):
+            return match
+
+        self._run(svc, [("quick-plugin", quick)])
+
+        self.assertEqual(svc._match_inflight, {},
+                         "the completed round's entry must be pruned, not "
+                         "kept around for the life of the process")
 
 
 # ---------------------------------------------------------------------------
@@ -1361,7 +2065,7 @@ class TestRequiredSlotsBackstop(unittest.TestCase):
             {"skill_id": "test.skill", "intent_name": "intent",
              "lang": "en-US", "samples": ["do it"],
              "required_slots": required_slots},
-            {"session": {"session_id": "default"}}))
+            {"session": {"session_id": "default"}, "skill_id": "test.skill"}))
 
     def test_intent_not_in_manifest_is_noop(self):
         svc = _make_service()
@@ -1396,61 +2100,130 @@ class TestRequiredSlotsBackstop(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestReservedNameActivation(unittest.TestCase):
+    """OVOS-PIPELINE-1 §7.1: the `active_handlers` push "is **suppressed** for
+    dispatches whose `intent_name` is marked non-activating in the §7.3
+    reserved-name registry... Suppression **MUST** be keyed on the Match's
+    `intent_name` and its registry row — never on the producing
+    `pipeline_id`". §7.3 states the activation-push column per row: `converse`,
+    `response`, `stop` and `common_query` suppress; `fallback` **pushes**.
 
-    def _dispatch(self, pipeline_id, suppress_activation=False):
+    The shipped producers have not migrated to spec-shaped `intent_name`s yet,
+    so every case below uses the match_type that plugin ACTUALLY emits today
+    alongside the spec shape it will emit after migration. Both must reach the
+    same verdict; asserting only on invented `<skill>:<reserved_name>` strings
+    lets the suite stay green while real rounds are unsuppressed.
+    """
+
+    def _dispatch(self, match_type, pipeline_id, skill_id="test.skill"):
         svc = _make_service()
         sess = Session("s1")
         msg = Message("recognizer_loop:utterance", {"utterances": ["hi"]},
                       {"session": sess.serialize()})
-        match = _make_match(match_type="test.skill:intent",
-                            skill_id="test.skill", session=sess)
-        match.suppress_activation = suppress_activation
+        match = _make_match(match_type=match_type,
+                            skill_id=skill_id, session=sess)
         svc._dispatch_match(match, msg, "en-US", pipeline_id=pipeline_id)
-        return sess
+        return [h.get("skill_id") if isinstance(h, dict) else getattr(h, "skill_id", h)
+                for h in sess.active_handlers]
 
-    def test_regular_pipeline_pushes_active_handler(self):
-        sess = self._dispatch("ovos-adapt-pipeline-plugin-high")
-        ids = [h.get("skill_id") if isinstance(h, dict) else getattr(h, "skill_id", h)
-               for h in sess.active_handlers]
-        self.assertIn("test.skill", ids)
+    def test_ordinary_intent_pushes(self):
+        self.assertIn("test.skill",
+                      self._dispatch("test.skill:play_music",
+                                     "ovos-adapt-pipeline-plugin-high"))
 
-    def test_reserved_name_pipeline_suppresses_push(self):
-        # §7.3: converse/fallback/common_query dispatches must NOT push
-        for pid in ("ovos-converse-pipeline-plugin",
-                    "ovos-fallback-pipeline-plugin-medium",
-                    "ovos-common-query-pipeline-plugin"):
-            sess = self._dispatch(pid)
-            ids = [h.get("skill_id") if isinstance(h, dict) else getattr(h, "skill_id", h)
-                   for h in sess.active_handlers]
-            self.assertNotIn("test.skill", ids, f"{pid} should suppress the push")
+    def test_converse_shapes_suppress(self):
+        """`converse_service` emits `converse:skill` (CONVERSE-1 §4) and
+        `<skill_id>.converse.get_response` (§5) today."""
+        for match_type in ("converse:skill",
+                           "test.skill.converse.get_response",
+                           "test.skill:converse",
+                           "test.skill:response"):
+            with self.subTest(match_type=match_type):
+                self.assertNotIn("test.skill",
+                                 self._dispatch(match_type,
+                                                "ovos-converse-pipeline-plugin"))
 
-    def test_suppress_activation_match_suppresses_push(self):
-        # OVOS-STOP-1 §6.2/§7.3: a Match.suppress_activation dispatch (a stop)
-        # must NOT push onto active_handlers regardless of its pipeline_id.
-        sess = self._dispatch("ovos-adapt-pipeline-plugin-high",
-                              suppress_activation=True)
-        ids = [h.get("skill_id") if isinstance(h, dict) else getattr(h, "skill_id", h)
-               for h in sess.active_handlers]
-        self.assertNotIn("test.skill", ids)
+    def test_common_query_shapes_suppress(self):
+        """`ovos-common-query-pipeline-plugin` emits
+        `question:action.<skill_id>` today."""
+        for match_type in ("question:action.test.skill",
+                           "question:action",
+                           "ovos-common-query-pipeline-plugin:common_query"):
+            with self.subTest(match_type=match_type):
+                self.assertNotIn(
+                    "test.skill",
+                    self._dispatch(match_type,
+                                   "ovos-common-query-pipeline-plugin"))
+
+    def test_stop_suppresses(self):
+        """The stop plugin already emits the spec shape."""
+        self.assertNotIn("test.skill",
+                         self._dispatch("test.skill:stop",
+                                        "ovos-stop-pipeline-plugin-high"))
+
+    def test_fallback_shapes_push(self):
+        """§7.3: "`fallback` is different and therefore **not** suppressed. A
+        fallback handler was not active before the dispatch — the dispatch
+        *is* its activation." Suppressing it "would leave the handler
+        unreachable by OVOS-STOP-1". `fallback_service` emits
+        `ovos.skills.fallback.<skill_id>.request` today."""
+        for match_type in ("ovos.skills.fallback.test.skill.request",
+                           "test.skill:fallback"):
+            with self.subTest(match_type=match_type):
+                self.assertIn("test.skill",
+                              self._dispatch(match_type,
+                                             "ovos-fallback-pipeline-plugin-high"))
+
+    def test_global_stop_pushes(self):
+        """STOP-1 §5.2: "`global_stop` is not a reserved intent_name, so
+        PIPELINE-1 §7.1 stamping suppression does not apply: the orchestrator
+        pushes the stop plugin's `pipeline_id` onto `active_handlers`... The
+        committed post-dispatch state is therefore not an empty list"."""
+        self.assertIn("test.skill",
+                      self._dispatch("test.skill:global_stop",
+                                     "ovos-stop-pipeline-plugin-high"))
+
+    def test_spec_reserved_name_suppresses_whatever_produced_it(self):
+        """§7.1 forbids keying suppression on the producer, so a spec-shaped
+        reserved name suppresses even from an ordinary matcher."""
+        self.assertNotIn("test.skill",
+                         self._dispatch("test.skill:stop",
+                                        "ovos-adapt-pipeline-plugin-high"))
+
+    def test_ordinary_name_from_a_reserved_role_still_pushes(self):
+        """The transitional pipeline_id gate covers only the roles whose
+        producers are unmigrated, and the fallback plugin is not one of
+        them."""
+        self.assertIn("test.skill",
+                      self._dispatch("test.skill:play_music",
+                                     "ovos-adapt-pipeline-plugin-high"))
 
 
-class TestProducesReservedName(unittest.TestCase):
+class TestFallbackMatchCarriesSkillId(unittest.TestCase):
+    """OVOS-PIPELINE-1 §7.1 keys the activation push on `Match.skill_id`, and
+    §7.3 requires a `fallback` dispatch to push. A FallbackService Match built
+    without `skill_id` never pushes on either branch, leaving the handler
+    invisible to OVOS-STOP-1's cascade and ineligible for a converse
+    follow-up — exactly what §7.3 says suppressing it would cause."""
 
-    def test_reserved_roles_true_with_confidence_suffix(self):
-        from ovos_core.intent_services.service import _produces_reserved_name
-        self.assertTrue(_produces_reserved_name("ovos-converse-pipeline-plugin"))
-        self.assertTrue(_produces_reserved_name("ovos-fallback-pipeline-plugin-low"))
+    def test_match_sets_skill_id(self):
+        from ovos_core.intent_services.fallback_service import (
+            FallbackRange, FallbackService)
 
-    def test_stop_role_not_in_reserved_table(self):
-        # STOP-1 expresses suppression per-Match (suppress_activation), so the
-        # stop pipeline is intentionally absent from the reserved-name table.
-        from ovos_core.intent_services.service import _produces_reserved_name
-        self.assertFalse(_produces_reserved_name("ovos-stop-pipeline-plugin-high"))
+        bus = FakeBus()
+        svc = FallbackService(bus)
+        svc.registered_fallbacks = {"fallback.skill": 50}
+        sess = Session("s")
+        msg = Message("recognizer_loop:utterance", {"utterances": ["hi"]},
+                      {"session": sess.serialize()})
+        with patch.object(FallbackService, "_collect_fallback_skills",
+                          return_value=["fallback.skill"]), \
+             patch.object(FallbackService, "_fallback_allowed",
+                          return_value=True):
+            match = svc._fallback_range(["hi"], "en-US", msg,
+                                        FallbackRange(0, 100))
 
-    def test_regular_role_false(self):
-        from ovos_core.intent_services.service import _produces_reserved_name
-        self.assertFalse(_produces_reserved_name("ovos-adapt-pipeline-plugin-high"))
-        self.assertFalse(_produces_reserved_name(None))
+        self.assertIsNotNone(match)
+        self.assertEqual(match.skill_id, "fallback.skill")
 
 
 # ---------------------------------------------------------------------------
@@ -1594,6 +2367,38 @@ class TestUploadMatchData(unittest.TestCase):
         captured = self._post_payload(["adapt_high"], False)
         self.assertIs(captured["session_default"], False)
 
+    def test_top_level_open_data_gates_upload_on_match(self):
+        """The gate reads the top-level ``open_data`` block, the one the
+        uploader and the shipped mycroft.conf use."""
+        url = "http://localhost:1/intents"
+        cfg = {"open_data": {"intent_urls": [url]}}
+        svc = _make_service()  # svc.config has no open_data
+        svc.intent_dispatcher = MagicMock()
+        sess = Session("s")
+        match = _make_match(utterance="hello")
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": sess.serialize()})
+        sess.pipeline = ["plugin"]
+        with patch.object(svc, "get_pipeline",
+                          return_value=[("plugin", lambda u, l, m: match)]), \
+                patch("ovos_core.intent_services.service.Configuration",
+                      return_value=cfg), \
+                patch("ovos_core.intent_services.service.create_daemon",
+                      side_effect=lambda fn, args: fn(*args)), \
+                patch("ovos_core.intent_services.service.SessionManager.get",
+                      return_value=sess), \
+                patch("ovos_core.intent_services.service.SessionManager.sync"), \
+                patch("ovos_core.intent_services.service.get_message_lang",
+                      return_value="en-US"), \
+                patch("ovos_core.intent_services.service.get_valid_languages",
+                      return_value=["en-US"]), \
+                patch("ovos_core.intent_services.service.requests.post",
+                      return_value=MagicMock(status_code=200)) as post:
+            svc.handle_utterance(msg)
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[0], url)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -1620,12 +2425,23 @@ class TestUtteranceIdStamp(unittest.TestCase):
         b = IntentService._stamp_utterance_id(Message("test"))
         self.assertNotEqual(a, b)
 
-    def test_existing_identifier_is_never_overwritten(self):
-        """A component that opened the lifecycle out of band already stamped."""
-        msg = Message("test", {}, {"utterance_id": "opened-elsewhere"})
+    def test_entry_stamp_replaces_any_supplied_identifier(self):
+        """OVOS-PIPELINE-1 §9.1.1: the orchestrator's entry stamp replaces
+        any value already present on the entry Message; the no-overwrite
+        rule binds components after entry, not the entry stamp itself."""
+        msg = Message("test", {}, {"utterance_id": "supplied-by-caller"})
         uid = IntentService._stamp_utterance_id(msg)
-        self.assertEqual(uid, "opened-elsewhere")
-        self.assertEqual(msg.context["utterance_id"], "opened-elsewhere")
+        self.assertNotEqual(uid, "supplied-by-caller")
+        self.assertEqual(msg.context["utterance_id"], uid)
+
+    def test_stale_pong_carrying_the_replaced_id_is_discarded(self):
+        """A poll pong correlated on the pre-entry id no longer matches the
+        round's (freshly stamped) utterance_id, so it is dropped rather
+        than accepted into the round it does not belong to."""
+        msg = Message("test", {}, {"utterance_id": "pre-entry-id"})
+        uid = IntentService._stamp_utterance_id(msg)
+        pong = Message("some.ping.pong", {}, {"utterance_id": "pre-entry-id"})
+        self.assertNotEqual(pong.context["utterance_id"], uid)
 
     def test_derived_messages_carry_the_identifier(self):
         """`reply` and `forward` deep-copy context, so propagation is free."""

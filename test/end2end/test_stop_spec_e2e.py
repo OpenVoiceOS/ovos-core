@@ -6,9 +6,11 @@ These assert the primary, spec-mandated behaviour of the stop pipeline plugin:
   ``Match.skill_id == skill_id`` (§2, §3.1);
 - a **global** stop is dispatched on ``<pipeline_id>:global_stop`` with
   ``Match.skill_id == pipeline_id`` and broadcasts ``ovos.stop`` (§5);
-- ``suppress_activation`` (§6.2/§7.3) means neither dispatch emits a
-  ``{skill_id}.activate`` — a stop terminates participation, it does not
-  activate;
+- the reserved ``stop`` intent_name suppresses the PIPELINE-1 §7.1 activation
+  push per the §7.3 registry, so a targeted stop emits no
+  ``{skill_id}.activate`` — it terminates participation rather than starting
+  it — while the unreserved ``global_stop`` does activate the stop plugin
+  (STOP-1 §5.2);
 - the §5.2/§6 session drain is committed before dispatch.
 
 The un-migrated ``ovos-skill-count`` still subscribes to the legacy
@@ -17,11 +19,11 @@ The un-migrated ``ovos-skill-count`` still subscribes to the legacy
 ``modernize=True, emit_legacy=True`` (the translator active). The global
 scenario needs no skill and runs on the pure spec namespace.
 """
-import time
+import threading
 from unittest import TestCase
 
 from ovos_bus_client.message import Message
-from ovos_bus_client.session import Session, SessionManager
+from ovos_bus_client.session import Session
 from ovos_spec_tools import SpecMessage
 from ovos_utils import create_daemon
 from ovos_utils.log import LOG
@@ -29,6 +31,9 @@ from ovos_utils.log import LOG
 from ovoscope import End2EndTest, get_minicroft
 
 from ovos_core.intent_services.stop_service import StopService
+
+# The topic the skill speaks on depends on the bus translator settings.
+SPEAK_TOPICS = ("speak", "ovos.utterance.speak")
 
 SPEC_UTTERANCE = SpecMessage.UTTERANCE.value
 STOP_BROADCAST = SpecMessage.STOP.value                     # ovos.stop (§5.3)
@@ -38,7 +43,8 @@ GLOBAL_STOP = f"{PIPELINE_ID}:global_stop"                  # §5 global dispatc
 # Legacy-bridge and framework topics that wrap or shadow the spec dispatch;
 # ignored so the spec assertions stay focused on the STOP-1 surface. The
 # per-pipeline ``{pipeline_id}.activate`` / ``{skill_id}.activate`` topics are
-# deliberately NOT ignored: their absence is the §6.2 suppress_activation guard.
+# deliberately NOT ignored: whether each one appears is the §7.3 registry
+# assertion.
 _IGNORE = [
     SpecMessage.INTENT_MATCHED,
     SpecMessage.INTENT_HANDLER_START,
@@ -69,14 +75,54 @@ _IGNORE = [
 ]
 
 
-def _wait_for_active_skill(session_id, skill_id, timeout=10, interval=0.1):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        sess = SessionManager.sessions.get(session_id)
-        if sess and sess.is_active(skill_id):
+def _wait_for_active_skill(bus, session_id, skill_id, timeout=10):
+    """Observe a named session's activation on the wire, and return the
+    activated ``Session`` observed there.
+
+    ``SessionManager.sessions`` (ovos-spec-tools >=1.10.1a1, SESSION-2
+    §2.2/§2.3) only ever holds the default session; a named session's state
+    lives in the utterance flow that carries it, not in that registry. The
+    §8.1 ``ovos.intent.handler.start`` dispatch is forwarded from the
+    matched intent's message *after* the orchestrator has stamped the
+    activated session onto its context (see ``IntentService.handle_utterance``:
+    ``sess.activate_skill`` runs, then ``reply.context["session"]`` is set,
+    then the dispatcher forwards from that same message), so it is the
+    earliest point on the bus where a named session's activation is
+    observable.
+    """
+    activated = threading.Event()
+    counting = threading.Event()
+    observed = {}
+
+    def on_speak(message):
+        session = (message.context or {}).get("session") or {}
+        if session.get("session_id") == session_id:
+            counting.set()
+
+    def on_handler_start(message):
+        session = (message.context or {}).get("session") or {}
+        if session.get("session_id") != session_id:
             return
-        time.sleep(interval)
-    raise TimeoutError(f"Skill {skill_id} did not activate within {timeout}s")
+        sess = Session.deserialize(session)
+        if sess.is_active(skill_id):
+            observed["session"] = sess
+            activated.set()
+
+    bus.on(SpecMessage.INTENT_HANDLER_START.value, on_handler_start)
+    for topic in SPEAK_TOPICS:
+        bus.on(topic, on_speak)
+    try:
+        if not activated.wait(timeout):
+            raise TimeoutError(f"Skill {skill_id} did not activate within {timeout}s")
+        # The skill can stop only after it speaks its first number. A stop
+        # that arrives before that finds nothing to stop.
+        if not counting.wait(timeout):
+            raise TimeoutError(f"Skill {skill_id} did not start counting within {timeout}s")
+    finally:
+        bus.remove(SpecMessage.INTENT_HANDLER_START.value, on_handler_start)
+        for topic in SPEAK_TOPICS:
+            bus.remove(topic, on_speak)
+    return observed["session"]
 
 
 class TestGlobalStopSpec(TestCase):
@@ -92,8 +138,10 @@ class TestGlobalStopSpec(TestCase):
         """Bare 'stop' with no active skills → global stop on the pipeline_id.
 
         Asserts: the §5 dispatch topic carries ``skill_id == pipeline_id``, it
-        broadcasts ``ovos.stop`` (§5.3), and — because suppress_activation is
-        set — NO ``{pipeline_id}.activate`` is emitted (§6.2/§7.3)."""
+        broadcasts ``ovos.stop`` (§5.3), and the stop plugin IS activated —
+        ``global_stop`` is not a reserved intent_name, so §7.3 suppression
+        does not apply and §5.2 requires the committed post-dispatch
+        ``active_handlers`` to hold exactly the stop plugin's own entry."""
         minicroft = get_minicroft([], modernize=False, emit_legacy=False)
         try:
             session = Session("123")
@@ -113,6 +161,8 @@ class TestGlobalStopSpec(TestCase):
                 source_message=message,
                 expected_messages=[
                     message,
+                    Message(f"{PIPELINE_ID}.activate", {},
+                            {"skill_id": PIPELINE_ID}),
                     Message(GLOBAL_STOP, {},
                             {"skill_id": PIPELINE_ID}),
                     Message(STOP_BROADCAST, {},
@@ -138,8 +188,9 @@ class TestTargetedStopSpec(TestCase):
 
     def test_targeted_stop_dispatch_shape(self):
         """A running skill is stopped via ``<skill_id>:stop`` with Match.skill_id
-        equal to the skill, no ``{skill_id}.activate`` (suppress_activation), and
-        the §6 drain removing the skill from active_handlers.
+        equal to the skill, no ``{skill_id}.activate`` (§7.3 marks the reserved
+        ``stop`` name non-activating), and the §6 drain removing the skill from
+        active_handlers.
 
         The translator (modernize/emit_legacy) bridges the spec ``:stop``
         dispatch onto the skill's legacy ``.stop`` subscription."""
@@ -157,9 +208,8 @@ class TestTargetedStopSpec(TestCase):
                     {"session": session.serialize(), "source": "A", "destination": "B"}))
 
             create_daemon(make_it_count)
-            _wait_for_active_skill(session.session_id, self.skill_id)
+            live = _wait_for_active_skill(minicroft.bus, session.session_id, self.skill_id)
 
-            live = SessionManager.sessions[session.session_id]
             message = Message(SPEC_UTTERANCE,
                               {"utterances": ["stop"], "lang": live.lang},
                               {"session": live.serialize(), "source": "A", "destination": "B"})
@@ -193,11 +243,28 @@ class TestTargetedStopSpec(TestCase):
                             {"skill_id": self.skill_id}),
                 ]
             )
-            test.execute()
+            captured = test.execute()
 
-            # §6.2: the stopped skill is drained from active_handlers.
-            drained = SessionManager.sessions[session.session_id]
-            self.assertNotIn(self.skill_id,
-                             [s[0] for s in drained.active_skills])
+            # §6.2: the stopped skill is drained from active_handlers. Read
+            # the drained state off the stop dispatch's own §9.5 terminal —
+            # the first ``ovos.utterance.handled`` following the
+            # ``{skill_id}:stop`` dispatch — not the registry (a named
+            # session never lands in ``SessionManager.sessions``) and not
+            # just any later message: the interrupted count intent's own
+            # (aborted) handler completes afterwards from an earlier,
+            # un-drained snapshot of this named session's flow, since only
+            # the default session gets re-stamped from a shared store.
+            stop_topic = f"{self.skill_id}:stop"
+            drained = None
+            seen_stop = False
+            for m in captured:
+                if m.msg_type == stop_topic:
+                    seen_stop = True
+                    continue
+                if seen_stop and m.msg_type == SpecMessage.UTTERANCE_HANDLED.value:
+                    drained = Session.deserialize(m.context["session"])
+                    break
+            self.assertIsNotNone(drained, "no utterance.handled terminal followed the stop dispatch")
+            self.assertFalse(drained.is_active(self.skill_id))
         finally:
             minicroft.stop()

@@ -36,11 +36,28 @@ FallbackRange = namedtuple('FallbackRange', ['start', 'stop'])
 class FallbackService(ConfidenceMatcherPipeline):
     """Intent Service handling fallback skills."""
 
+    #: class-level fallback so an instance built without __init__ (tests,
+    #: partial constructions) still has something to lock; __init__ replaces
+    #: it with a per-instance lock.
+    _registry_lock = threading.Lock()
+
     def __init__(self, bus: Optional[Union[MessageBusClient, FakeBus]] = None,
                  config: Optional[Dict] = None) -> None:
         config = config if config is not None else Configuration().get("skills", {}).get("fallbacks", {})
         super().__init__(bus, config)
         self.registered_fallbacks: Dict[str, int] = {}  # skill_id: priority
+        # FALLBACK-1 3.4: registration is session-scoped. ``registered_fallbacks``
+        # is the "default" scope every session inherits (INTENT-4 11.2); this
+        # holds the per-session extensions, keyed by the registering Message's
+        # ``context.session.session_id``, and a session sees the two merged.
+        self._session_fallbacks: Dict[str, Dict[str, int]] = {}
+        # ``registered_fallbacks`` is mutated from the bus handler threads
+        # that serve ovos.skills.fallback.register/deregister while a match
+        # is iterating it. Every read below therefore takes a snapshot under
+        # this lock rather than iterating the live dict: a skill loading or
+        # unloading mid-round otherwise raises "dictionary changed size
+        # during iteration" out of the pipeline.
+        self._registry_lock = threading.Lock()
         # skill_id -> (start_handler, response_handler) wired for the
         # done-signal translation, so they can be removed on deregister
         self._lifecycle_handlers: Dict[str, Tuple[Callable, Callable]] = {}
@@ -48,8 +65,32 @@ class FallbackService(ConfidenceMatcherPipeline):
         self.bus.on("ovos.skills.fallback.register", self.handle_register_fallback)
         self.bus.on("ovos.skills.fallback.deregister", self.handle_deregister_fallback)
 
+    @staticmethod
+    def _registration_session(message: Message) -> str:
+        """FALLBACK-1 10: key by ``context.session.session_id``, never by a
+        ``session_id`` in ``Message.data``."""
+        session = (message.context or {}).get("session") or {}
+        return session.get("session_id") or "default"
+
+    def _fallback_registry_snapshot(self, session_id: str = "default") -> Dict[str, int]:
+        """The pool one session sees: the shared scope, then its own.
+
+        A session inherits "default" and extends it, so a skill registered
+        under a specific session is invisible to every other session. The
+        session's own entry wins where both scopes name the same skill.
+        """
+        with self._registry_lock:
+            pool = dict(self.registered_fallbacks)
+            if session_id != "default":
+                pool.update(self._session_fallbacks.get(session_id, {}))
+            return pool
+
     def _wire_lifecycle(self, skill_id: str) -> None:
-        """Translate lifecycle done-signal for a fallback skill."""
+        """Translate lifecycle done-signal for a fallback skill.
+
+        Called with ``_registry_lock`` held, so the membership check below
+        and the write are atomic with the registry entry they belong to.
+        """
         if skill_id in self._lifecycle_handlers:
             return
 
@@ -58,17 +99,24 @@ class FallbackService(ConfidenceMatcherPipeline):
                              handler_name=f"{skill_id}.fallback").start()
 
         def _on_response(message: Message) -> None:
-            # .response is emitted whether or not a handler matched; the dispatch
-            # itself completed either way (the result bool is orthogonal to the
-            # handler lifecycle), so this is always ``complete``.
-            HandlerLifecycle(self.bus, message, skill_id=skill_id,
-                             handler_name=f"{skill_id}.fallback").complete()
+            # Only a raised handler adds ``error``; ``result: False`` alone
+            # means the skill declined or spoke its own reply.
+            lifecycle = HandlerLifecycle(self.bus, message, skill_id=skill_id,
+                                         handler_name=f"{skill_id}.fallback")
+            error = message.data.get("error")
+            if not error:
+                lifecycle.complete()
+                return
+            sound = Configuration().get('sounds', {}).get('error', "snd/error.mp3")
+            self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
+            lifecycle.error(RuntimeError(error))
 
         self.bus.on(f"ovos.skills.fallback.{skill_id}.start", _on_start)
         self.bus.on(f"ovos.skills.fallback.{skill_id}.response", _on_response)
         self._lifecycle_handlers[skill_id] = (_on_start, _on_response)
 
     def _unwire_lifecycle(self, skill_id: str) -> None:
+        """Remove the wiring. Called with ``_registry_lock`` held."""
         handlers = self._lifecycle_handlers.pop(skill_id, None)
         if not handlers:
             return
@@ -87,20 +135,43 @@ class FallbackService(ConfidenceMatcherPipeline):
         if skill_id in priority_overrides:
             new_priority = priority_overrides.get(skill_id)
             LOG.info(f"forcing {skill_id} fallback priority from {priority} to {new_priority}")
-            self.registered_fallbacks[skill_id] = new_priority
-        else:
-            self.registered_fallbacks[skill_id] = priority
-
-        # report this skill's fallback dispatch lifecycle as the framework
-        # done-signal so an orchestrator can resolve it (no skill_id -> skip)
-        if skill_id:
-            self._wire_lifecycle(skill_id)
+            priority = new_priority
+        # One critical section for the entry AND its lifecycle wiring. Split,
+        # a deregistration landing between them leaves callbacks wired for a
+        # skill that is no longer registered, and two concurrent
+        # registrations both pass _wire_lifecycle's membership check and wire
+        # the same skill twice.
+        session_id = self._registration_session(message)
+        with self._registry_lock:
+            if session_id == "default":
+                self.registered_fallbacks[skill_id] = priority
+            else:
+                self._session_fallbacks.setdefault(session_id, {})[skill_id] = priority
+            # report this skill's fallback dispatch lifecycle as the framework
+            # done-signal so an orchestrator can resolve it (no skill_id -> skip)
+            if skill_id:
+                self._wire_lifecycle(skill_id)
 
     def handle_deregister_fallback(self, message: Message) -> None:
         skill_id = message.data.get("skill_id")
-        if skill_id in self.registered_fallbacks:
-            self.registered_fallbacks.pop(skill_id)
-        self._unwire_lifecycle(skill_id)
+        session_id = self._registration_session(message)
+        with self._registry_lock:
+            if session_id == "default":
+                self.registered_fallbacks.pop(skill_id, None)
+            else:
+                scope = self._session_fallbacks.get(session_id)
+                if scope is not None:
+                    scope.pop(skill_id, None)
+                    if not scope:
+                        del self._session_fallbacks[session_id]
+            # FALLBACK-1 3.4: a skill is selectable while ANY scope (default
+            # or any session) still names it, so the lifecycle wiring stays
+            # until the last scope holding skill_id is gone.
+            still_registered = skill_id in self.registered_fallbacks or any(
+                skill_id in scope for scope in self._session_fallbacks.values()
+            )
+            if not still_registered:
+                self._unwire_lifecycle(skill_id)
 
     def _fallback_allowed(self, skill_id: str) -> bool:
         """Checks if a skill_id is allowed to fallback
@@ -124,10 +195,17 @@ class FallbackService(ConfidenceMatcherPipeline):
         return True
 
     def _collect_fallback_skills(self, message: Message,
-                                 fb_range: Optional[FallbackRange] = None) -> List[str]:
+                                 fb_range: Optional[FallbackRange] = None,
+                                 registry: Optional[Dict[str, int]] = None) -> List[str]:
         """use the messagebus api to determine which skills have registered fallback handlers
 
         Individual skills respond to this request via the `can_answer` method
+
+        ``registry`` is the round's registry snapshot. Selection has to score
+        against the same one this poll filtered by range -- re-reading it
+        would let a skill re-registered at a new priority mid-round be
+        selected on an acknowledgement it gave while it was still in range.
+        Omitted, the poll takes its own.
         """
         if fb_range is None:
             fb_range = FallbackRange(0, 100)
@@ -137,11 +215,16 @@ class FallbackService(ConfidenceMatcherPipeline):
         sess = SessionManager.get(message)
         if sess is None:
             return fallback_skills
+        # one snapshot for the whole round: the ping list, the "everyone
+        # answered" wait below and the range filter must all agree on which
+        # skills this round is polling, even if a skill (de)registers midway.
+        if registry is None:
+            registry = self._fallback_registry_snapshot(sess.session_id)
         # filter skills outside the fallback_range
-        in_range = [s for s, p in self.registered_fallbacks.items()
+        in_range = [s for s, p in registry.items()
                     if fb_range.start < p <= fb_range.stop
                     and s not in (sess.blacklisted_skills or [])]
-        skill_ids += [s for s in self.registered_fallbacks if s not in in_range]
+        skill_ids += [s for s in registry if s not in in_range]
 
         # OVOS-CONVERSE-1 §4.2 round correlation: the round IS the utterance
         # lifecycle, named by context.utterance_id (OVOS-PIPELINE-1 §9.1.1).
@@ -191,7 +274,7 @@ class FallbackService(ConfidenceMatcherPipeline):
             self.bus.emit(message.forward("ovos.skills.fallback.ping",
                                           message.data))
             start = time.time()
-            while not all(s in skill_ids for s in self.registered_fallbacks) \
+            while not all(s in skill_ids for s in registry) \
                     and time.time() - start <= 0.5:
                 self._fallback_response_event.clear()
                 self._fallback_response_event.wait(0.02)
@@ -223,8 +306,12 @@ class FallbackService(ConfidenceMatcherPipeline):
         if sess is None:
             return None
         # new style bus api
-        available_skills = self._collect_fallback_skills(message, fb_range)
-        fallbacks = [(k, v) for k, v in self.registered_fallbacks.items()
+        # taken BEFORE the poll and handed to it, so the range filter that
+        # decided who to ping and the scoring below read the same registry
+        registry = self._fallback_registry_snapshot(sess.session_id)
+        available_skills = self._collect_fallback_skills(message, fb_range,
+                                                         registry=registry)
+        fallbacks = [(k, v) for k, v in registry.items()
                      if k in available_skills]
         sorted_handlers = sorted(fallbacks, key=operator.itemgetter(1))
 
@@ -240,6 +327,12 @@ class FallbackService(ConfidenceMatcherPipeline):
                                 "utterances": utterances,
                                 "lang": lang},
                     utterance=utterances[0],
+                    # OVOS-PIPELINE-1 §7.3: `fallback` PUSHES onto
+                    # `active_handlers` -- "the dispatch *is* its activation".
+                    # The push is keyed on `Match.skill_id` (§7.1), so without
+                    # it the handler stays invisible to OVOS-STOP-1's cascade
+                    # and ineligible for a converse follow-up.
+                    skill_id=skill_id,
                     updated_session=sess
                 )
 

@@ -13,15 +13,19 @@
 # limitations under the License.
 
 import unittest
+from importlib.metadata import entry_points
 from unittest.mock import MagicMock, patch
 
 from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch
+from ovos_plugin_manager.templates.transformers import UtteranceTransformer
+from ovos_plugin_manager.utils import DEPRECATED_ENTRYPOINTS, PluginTypes
 from ovos_utils.fakebus import FakeBus
 
 from ovos_core.transformers import (
     UtteranceTransformersService,
     MetadataTransformersService,
     IntentTransformersService,
+    TypedSlotsTransformersService,
 )
 
 
@@ -128,6 +132,56 @@ class TestUtteranceTransformersServiceInit(unittest.TestCase):
             svc = UtteranceTransformersService(FakeBus(), config=cfg)
         self.assertNotIn("bad_plug", svc.loaded_plugins)
 
+    def test_bus_is_stored(self):
+        """The service exposes the exact bus it was constructed with."""
+        bus = FakeBus()
+        with patch("ovos_core.transformers.find_utterance_transformer_plugins",
+                   return_value={}), \
+             patch("ovos_core.transformers.Configuration", return_value={}):
+            svc = UtteranceTransformersService(bus)
+        self.assertEqual(svc.bus, bus)
+
+    def test_has_loaded_true_after_init(self):
+        """The service reports has_loaded True once construction finishes."""
+        with patch("ovos_core.transformers.find_utterance_transformer_plugins",
+                   return_value={}), \
+             patch("ovos_core.transformers.Configuration", return_value={}):
+            svc = UtteranceTransformersService(FakeBus())
+        self.assertTrue(svc.has_loaded)
+
+
+class TestUtteranceTransformersServiceRealDiscovery(unittest.TestCase):
+    """Tests that exercise real, unmocked plugin discovery against the
+    installed environment. Every other case in this file patches
+    find_utterance_transformer_plugins away; this one does not, so it is
+    the only case that would catch a plugin failing to load for real."""
+
+    def test_real_plugins_are_utterance_transformer_instances(self):
+        """Every plugin discovered and loaded from the installed
+        environment is a real UtteranceTransformer instance."""
+        # Decide the skip from the DECLARED entry points, which imports
+        # nothing. OPM's discovery imports each plugin and drops one that
+        # fails to import, so a broken plugin would look like no plugin.
+        group = PluginTypes.UTTERANCE_TRANSFORMER.value
+        groups = {group} | {old for old, new in DEPRECATED_ENTRYPOINTS.items()
+                            if new == group}
+        declared = sorted(ep.name for g in groups for ep in entry_points(group=g))
+        if not declared:
+            # a bare ovos-core install has no utterance transformer; the
+            # plugins extra brings ovos-utterance-normalizer and others
+            self.skipTest("no utterance transformer plugin is installed; "
+                          "install ovos-core[plugins] to run this test")
+        bus = FakeBus()
+        service = UtteranceTransformersService(bus)
+        # a declared plugin that does not import or construct fails here
+        self.assertTrue(service.loaded_plugins,
+                        f"utterance transformer plugins are declared "
+                        f"({declared}) but none loaded")
+        for plugin in service.loaded_plugins:
+            self.assertIsInstance(service.loaded_plugins[plugin],
+                                  UtteranceTransformer)
+        service.shutdown()
+
 
 class TestUtteranceTransformersServicePluginsProperty(unittest.TestCase):
     """Tests for the plugins property (priority ordering)."""
@@ -156,6 +210,14 @@ class TestUtteranceTransformersServicePluginsProperty(unittest.TestCase):
                    return_value={}):
             svc.load_plugins()
         self.assertIsNone(svc._sorted_plugins)
+
+    def test_loaded_plugins_and_plugins_same_length(self):
+        """loaded_plugins (the mapping) and plugins (the ordered list)
+        hold the same number of plugins."""
+        p1 = _make_mock_plugin("p1", priority=10)
+        p2 = _make_mock_plugin("p2", priority=20)
+        svc = _make_utterance_service(plugins=[p1, p2])
+        self.assertEqual(len(svc.loaded_plugins), len(svc.plugins))
 
 
 class TestUtteranceTransformersServiceTransform(unittest.TestCase):
@@ -213,6 +275,26 @@ class TestUtteranceTransformersServiceTransform(unittest.TestCase):
         svc = _make_utterance_service(plugins=[])
         utt, ctx = svc.transform(["hi"])
         self.assertEqual(ctx, {})
+
+    def test_transform_context_precedence_follows_run_order(self):
+        """When two plugins write the same context key, the last one to
+        run wins, and that winner tracks priority order rather than a
+        fixed plugin."""
+        p1 = _make_mock_plugin("p1", priority=2)
+        p1.transform.return_value = (["hello"], {"parser_context": "mod_1"})
+        p2 = _make_mock_plugin("p2", priority=1)
+        p2.transform.return_value = (["hello"], {"parser_context": "mod_2"})
+        svc = _make_utterance_service(plugins=[p1, p2])
+
+        _, ctx = svc.transform(["hello"], {})
+        self.assertEqual(ctx["parser_context"], "mod_1")
+
+        # Swap priorities and invalidate the sorted-plugin cache, or the
+        # service keeps using the stale run order.
+        p2.priority = 100
+        svc._sorted_plugins = None
+        _, ctx = svc.transform(["hello"], {})
+        self.assertEqual(ctx["parser_context"], "mod_2")
 
     def test_session_key_excluded_from_log(self):
         """The 'session' key is stripped before logging (no exception raised)."""
@@ -500,3 +582,76 @@ class TestIntentTransformersServiceTransform(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStageConfigResolution(unittest.TestCase):
+    """A stage reads its own config section.
+
+    The plugin manager accepts either a whole core configuration or a
+    stage's section, and cannot tell them apart when the whole
+    configuration does not carry the section: every top-level key then
+    reads as an enabled plugin and the loader warns once per key.
+    """
+
+    # a core configuration shaped like the shipped one, carrying none of
+    # the transformer sections
+    FULL_CONFIG = {
+        "lang": "en-US",
+        "listener": {"sample_rate": 16000},
+        "websocket": {"host": "127.0.0.1"},
+        "skills": {"blacklisted_skills": []},
+        "tts": {"module": "ovos-tts-plugin-server"},
+        "stt": {"module": "ovos-stt-plugin-server"},
+    }
+
+    SERVICES = (
+        ("ovos_core.transformers.find_utterance_transformer_plugins",
+         UtteranceTransformersService),
+        ("ovos_core.transformers.find_metadata_transformer_plugins",
+         MetadataTransformersService),
+        ("ovos_core.transformers.find_intent_transformer_plugins",
+         IntentTransformersService),
+        ("ovos_core.transformers.find_typed_slots_transformer_plugins",
+         TypedSlotsTransformersService),
+    )
+
+    def _warnings_at_boot(self, finder, cls):
+        with patch(finder, return_value={}), \
+             patch("ovos_core.transformers.Configuration",
+                   return_value=dict(self.FULL_CONFIG)), \
+             patch("ovos_plugin_manager.transformer_services.LOG.warning") as w:
+            cls(FakeBus())
+        return [c.args[0] for c in w.call_args_list]
+
+    def test_a_stage_whose_section_is_absent_warns_about_nothing(self):
+        for finder, cls in self.SERVICES:
+            with self.subTest(service=cls.__name__):
+                warnings = self._warnings_at_boot(finder, cls)
+                self.assertEqual(
+                    warnings, [],
+                    f"{cls.__name__} treated top-level config keys as "
+                    f"plugins: {warnings}")
+
+    def test_a_configured_but_missing_plugin_is_still_reported(self):
+        """The guard that silencing the spurious warnings kept the real one."""
+        cfg = dict(self.FULL_CONFIG)
+        cfg["utterance_transformers"] = {"ovos-utterance-plugin-cancel": {}}
+        with patch("ovos_core.transformers.find_utterance_transformer_plugins",
+                   return_value={}), \
+             patch("ovos_core.transformers.Configuration", return_value=cfg), \
+             patch("ovos_plugin_manager.transformer_services.LOG.warning") as w:
+            UtteranceTransformersService(FakeBus())
+        warnings = [c.args[0] for c in w.call_args_list]
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("ovos-utterance-plugin-cancel", warnings[0])
+
+    def test_an_explicit_config_is_passed_through_untouched(self):
+        """A caller that supplies a mapping has named what it wants used."""
+        section = {"some-plugin": {"active": True}}
+        with patch("ovos_core.transformers.find_utterance_transformer_plugins",
+                   return_value={}), \
+             patch("ovos_plugin_manager.transformer_services.LOG.warning") as w:
+            svc = UtteranceTransformersService(FakeBus(), config=section)
+        self.assertEqual(svc.config, section)
+        self.assertEqual(len(w.call_args_list), 1)
+        self.assertIn("some-plugin", w.call_args_list[0].args[0])

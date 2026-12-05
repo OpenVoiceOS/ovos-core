@@ -20,10 +20,8 @@ import unittest
 from collections import defaultdict
 from unittest.mock import MagicMock
 
-import pytest
-
 from ovos_bus_client.message import Message
-from ovos_bus_client.session import Session, SessionManager
+from ovos_bus_client.session import DEFAULT_SESSION_ID, Session, SessionManager
 from ovos_utils.fakebus import FakeBus
 
 from ovos_spec_tools.context import (
@@ -32,21 +30,9 @@ from ovos_spec_tools.context import (
     normalize_declaration,
     gate_satisfied,
     context_supplied_slots,
-    decrement,
     INTENT_CONTEXT_FIELD,
 )
 from ovos_core.intent_services.service import IntentService
-
-
-# OVOS-SESSION-2 §2.7: the session snapshot's PRIMARY carrier is
-# ``Message.data["session"]``; ``Message.context["session"]`` is the legacy
-# carrier, accepted as a fallback. ovos-bus-client#278 teaches
-# ``SessionManager.handle_session_sync`` to read the data carrier (preferring
-# it when both are present); until it ships, the data-carrier path is a
-# no-match on the fallback-only handler in bus-client dev.
-_NEEDS_BUS_CLIENT_278 = (
-    "requires ovos-bus-client#278 (SESSION-2 §2.7 data carrier); XPASS means "
-    "#278 shipped - drop the marker and bump the floor pin")
 
 
 def _sync_msg(snap: dict, carrier: str = "data") -> Message:
@@ -84,6 +70,13 @@ def _make_service(config=None) -> IntentService:
     it = MagicMock()
     it.transform.side_effect = lambda intent: intent
     svc.intent_plugins = it
+
+    # OVOS-TRANSFORM-1 §3.7: no typed-slots transformer loaded
+    ts = MagicMock()
+    ts.transform.return_value = None
+    svc.typed_slots_plugins = ts
+
+    svc.intent_manifest = IntentManifest(bus)
     svc.status = MagicMock()
     return svc
 
@@ -227,130 +220,152 @@ class TestSlotFill(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# live FakeBus integration through the REAL SessionManager
+# live FakeBus integration through the REAL SessionManager and IntentService
 # ---------------------------------------------------------------------------
 
-class TestLiveSessionManagerSync(unittest.TestCase):
-    """Drive ``ovos.session.sync`` through the real SessionManager (§5.3)."""
+class TestLiveIntentServiceRound(unittest.TestCase):
+    """Drive a real ``IntentService`` round over a ``FakeBus`` against the
+    real ``SessionManager`` (§4.2 decay, §5 working-session binding)."""
 
     def setUp(self):
         # isolate the singleton between tests
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
     def tearDown(self):
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
-    @pytest.mark.xfail(strict=True, reason=_NEEDS_BUS_CLIENT_278)
-    def test_real_sessionmanager_merges_sync(self):
-        sess = Session("live-sess")
-        sess.intent_context = {"keep": {"value": "k"}}
-        SessionManager.update(sess)
-
-        # a skill emits ovos.session.sync with an updated session snapshot
-        snap = sess.serialize()
-        snap[INTENT_CONTEXT_FIELD] = {
-            "tea.skill:confirming_milk": {"value": None, "turns_remaining": 1},
-            "keep": None,  # delete
-        }
-        SessionManager.handle_session_sync(_sync_msg(snap))
-
-        merged = SessionManager.sessions["live-sess"].intent_context
-        self.assertIn("tea.skill:confirming_milk", merged)
-        self.assertNotIn("keep", merged)
-
-    def test_orchestrator_decays_managed_session(self):
+    def test_orchestrator_decays_a_named_session_over_the_wire(self):
+        """§4.2 decay on a named session, which the orchestrator holds no
+        state for between utterances (SESSION-2 §2.2) — each turn's decayed
+        session comes back on the wire and the client sends it on the next."""
         bus = FakeBus()
         SessionManager.connect_to_bus(bus)
         svc = _make_service()
         svc.bus = bus
 
-        sess = Session("turn-sess")
-        sess.intent_context = {"tea.skill:flag": {"value": None,
-                                                  "turns_remaining": 1}}
-        SessionManager.update(sess)
+        carrier = Session("turn-sess")
+        carrier.intent_context = {"tea.skill:flag": {"value": None,
+                                                     "turns_remaining": 1}}
 
-        def _drive():
+        def _drive(snapshot):
+            handled = []
+            bus.on("ovos.utterance.handled", handled.append)
             msg = Message("recognizer_loop:utterance",
                           data={"utterances": ["hello"]},
-                          context={"session":
-                                   SessionManager.sessions["turn-sess"].serialize()})
+                          context={"session": snapshot})
             # no pipelines loaded -> no match, decay still runs
             svc.handle_utterance(msg)
+            bus.remove("ovos.utterance.handled", handled.append)
+            self.assertEqual(len(handled), 1)
+            return handled[0].context["session"]
 
         # turn 1: flag is live during the round, decremented to 0 after
-        _drive()
+        turn1 = _drive(carrier.serialize())
         self.assertEqual(
-            SessionManager.sessions["turn-sess"].intent_context["tea.skill:flag"]["turns_remaining"],
-            0)
+            turn1[INTENT_CONTEXT_FIELD]["tea.skill:flag"]["turns_remaining"], 0)
         # turn 2: pre-match prune removes the now-dead flag
-        _drive()
-        self.assertNotIn(
-            "tea.skill:flag",
-            SessionManager.sessions["turn-sess"].intent_context or {})
+        turn2 = _drive(turn1)
+        self.assertNotIn("tea.skill:flag",
+                         turn2.get(INTENT_CONTEXT_FIELD) or {})
 
-    @pytest.mark.xfail(strict=True, reason=_NEEDS_BUS_CLIENT_278)
-    def test_midispatch_sync_survives_decay(self):
-        # §4.1: a mid-dispatch entry is not decremented by the round it arrived in
-        sess = Session("mid-sess")
-        sess.intent_context = {"old.skill:flag": {"value": None,
-                                                  "turns_remaining": 1}}
-        SessionManager.update(sess)
-
-        pre_match_keys = set(sess.intent_context.keys())
-
-        # mid-dispatch sync merges a disjoint new key
-        snap = sess.serialize()
-        snap[INTENT_CONTEXT_FIELD] = {
-            "new.skill:flag": {"value": None, "turns_remaining": 1}}
-        SessionManager.handle_session_sync(_sync_msg(snap))
-
-        managed = SessionManager.sessions["mid-sess"]
-        post_ctx = dict(managed.intent_context or {})
-        decrement(post_ctx, only_keys=pre_match_keys)
-        managed.intent_context = post_ctx or None
-        SessionManager.update(managed)
-
-        ctx = SessionManager.sessions["mid-sess"].intent_context
-        self.assertEqual(ctx["old.skill:flag"]["turns_remaining"], 0)
-        self.assertEqual(ctx["new.skill:flag"]["turns_remaining"], 1)
-
-    @pytest.mark.xfail(strict=True, reason=_NEEDS_BUS_CLIENT_278)
-    def test_midispatch_sync_refresh_of_existing_key_not_decremented(self):
-        # §4.1: a mid-dispatch sync refreshing an existing key must be
-        # compared by entry value, not key presence, to avoid decrementing it
+    def test_intake_binds_the_working_session_to_the_message_named(self):
+        """The round must run on ONE session object: mid-round, the
+        message's bound session (what every ``SessionManager.get(message)``
+        and derivation sees) must be the exact working session object the
+        orchestrator opened the round with, for a named carrier."""
+        from ovos_core.intent_services.working_session import working_session
         bus = FakeBus()
         SessionManager.connect_to_bus(bus)
         svc = _make_service()
         svc.bus = bus
 
-        sess = Session("refresh-sess")
-        sess.intent_context = {"tea.skill:flag": {"value": "a",
-                                                  "turns_remaining": 1}}
-        SessionManager.update(sess)
+        seen = {}
 
-        def _mid_dispatch_refresh(utterances, lang, message):
-            # a skill refreshes the SAME key mid-dispatch via a real sync
-            snap = SessionManager.sessions["refresh-sess"].serialize()
-            snap[INTENT_CONTEXT_FIELD] = {
-                "tea.skill:flag": {"value": "b", "turns_remaining": 5}}
-            SessionManager.handle_session_sync(_sync_msg(snap))
-            return None  # no match, decay still runs to completion
+        def _capture(utts, lang, message):
+            seen["bound"] = SessionManager.get(message)
+            seen["working"] = working_session(message)
+            return None
 
-        svc.get_pipeline = lambda session: [("fake", _mid_dispatch_refresh)]
+        svc.get_pipeline = lambda session: [("fake", _capture)]
+
+        carrier = Session("bind-check-sess")
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": carrier.serialize()})
+        svc.handle_utterance(msg)
+        self.assertIs(seen["bound"], seen["working"])
+
+    def test_intake_binds_the_working_session_to_the_message_default(self):
+        """Same invariant for the default carrier: the object bound must be
+        the registry's own default-session store, not a copy, since
+        ``SessionManager.bind`` refuses anything else for a default-shaped
+        session."""
+        bus = FakeBus()
+        SessionManager.connect_to_bus(bus)
+        svc = _make_service()
+        svc.bus = bus
+
+        seen = {}
+
+        def _capture(utts, lang, message):
+            seen["bound"] = SessionManager.get(message)
+            return None
+
+        svc.get_pipeline = lambda session: [("fake", _capture)]
 
         msg = Message("recognizer_loop:utterance",
                       data={"utterances": ["hello"]},
-                      context={"session":
-                               SessionManager.sessions["refresh-sess"].serialize()})
+                      context={})
         svc.handle_utterance(msg)
+        self.assertIs(seen["bound"], SessionManager.get_default_session())
 
-        ctx = SessionManager.sessions["refresh-sess"].intent_context
-        self.assertEqual(ctx["tea.skill:flag"]["turns_remaining"], 5)
-        self.assertEqual(ctx["tea.skill:flag"]["value"], "b")
+
+class TestDispatchMatchRejectsMismatchedUpdatedSession(unittest.TestCase):
+    """OVOS-PIPELINE-1 §4.2 / OVOS-SESSION-2 §5.1: ``updated_session`` is
+    defined as the ROUND's own session, updated — never a different
+    session. A pipeline plugin handing back one for a different id is a
+    plugin bug, and a plugin bug must not kill the utterance."""
+
+    def setUp(self):
+        SessionManager.sessions = {"default": Session("default")}
+        SessionManager.bus = None
+
+    tearDown = setUp
+
+    def test_mismatched_updated_session_id_is_rejected_not_fatal(self):
+        bus = FakeBus()
+        SessionManager.connect_to_bus(bus)
+        svc = _make_service()
+        svc.bus = bus
+        svc.intent_dispatcher = MagicMock()
+
+        carrier = Session("sat-1")
+        mismatched = Session("sat-2")
+        bad_match = IntentHandlerMatch(
+            match_type="test:intent", match_data={}, skill_id=None,
+            utterance="hello", updated_session=mismatched)
+        svc.get_pipeline = lambda session: [
+            ("fake-high", lambda utts, lang, msg: bad_match)]
+
+        msg = Message("recognizer_loop:utterance",
+                      data={"utterances": ["hello"]},
+                      context={"session": carrier.serialize()})
+
+        from ovos_core.intent_services import service as service_module
+        with patch.object(service_module.LOG, "error") as mock_error:
+            svc.handle_utterance(msg)
+
+        mock_error.assert_called_once()
+        logged = mock_error.call_args[0][0]
+        self.assertIn("sat-1", logged)
+        self.assertIn("sat-2", logged)
+        # dispatch proceeded on the round's own session, not the rejected one
+        svc.intent_dispatcher.dispatch.assert_called_once()
+        dispatched_reply = svc.intent_dispatcher.dispatch.call_args[0][0]
+        self.assertEqual(
+            dispatched_reply.context["session"]["session_id"], "sat-1")
 
 
 class TestSessionSyncCarrier(unittest.TestCase):
@@ -358,15 +373,18 @@ class TestSessionSyncCarrier(unittest.TestCase):
 
     def setUp(self):
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
     tearDown = setUp
 
     def _tracked(self, sid):
+        # OVOS-SESSION-2 §2.2: the registry holds only the default session;
+        # SessionManager.update() on a named session is a no-op by contract
+        # (§2.5) and never records it. Seed the registry directly instead,
+        # the pattern ovos-bus-client's own tests use.
         sess = Session(sid)
         sess.intent_context = {"keep": {"value": "k"}}
-        SessionManager.update(sess)
+        SessionManager.sessions[sid] = sess
         return sess
 
     def _snap(self, sess, entries):
@@ -376,32 +394,16 @@ class TestSessionSyncCarrier(unittest.TestCase):
 
     def test_legacy_context_carrier_is_still_honoured(self):
         """§2.7 fallback: the legacy ``context['session']`` shape must keep
-        working for one major. This passes on bus-client dev today."""
-        sess = self._tracked("carrier-ctx")
+        working for one major.
+
+        Driven on the default session, the only one the orchestrator holds
+        state for (§2.3/§5) and so the only one a sync arriving outside an
+        utterance has somewhere to land."""
+        sess = self._tracked(DEFAULT_SESSION_ID)
         snap = self._snap(sess, {"from.ctx": {"value": "ctx"}})
         SessionManager.handle_session_sync(_sync_msg(snap, carrier="context"))
-        merged = SessionManager.sessions["carrier-ctx"].intent_context
+        merged = SessionManager.get_default_session().intent_context
         self.assertEqual(merged.get("from.ctx"), {"value": "ctx"})
-
-    @pytest.mark.xfail(strict=True, reason=_NEEDS_BUS_CLIENT_278)
-    def test_data_carrier_is_honoured(self):
-        """§2.7 primary carrier: the snapshot rides ``data['session']``."""
-        sess = self._tracked("carrier-data")
-        snap = self._snap(sess, {"from.data": {"value": "data"}})
-        SessionManager.handle_session_sync(_sync_msg(snap))
-        merged = SessionManager.sessions["carrier-data"].intent_context
-        self.assertEqual(merged.get("from.data"), {"value": "data"})
-
-    @pytest.mark.xfail(strict=True, reason=_NEEDS_BUS_CLIENT_278)
-    def test_data_carrier_wins_over_context_carrier(self):
-        """§2.7: when both carriers are present, ``data`` is authoritative;
-        the ``context`` decoy must not be merged."""
-        sess = self._tracked("carrier-both")
-        snap = self._snap(sess, {"from.data": {"value": "data"}})
-        SessionManager.handle_session_sync(_sync_msg(snap, carrier="both"))
-        merged = SessionManager.sessions["carrier-both"].intent_context
-        self.assertEqual(merged.get("from.data"), {"value": "data"})
-        self.assertNotIn("carrier.probe", merged)
 
 
 class TestDecayIgnoresUnknownSession(unittest.TestCase):
@@ -412,38 +414,34 @@ class TestDecayIgnoresUnknownSession(unittest.TestCase):
 
     def setUp(self):
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
     tearDown = setUp
 
-    def test_unregistered_session_id_leaves_default_untouched(self):
+    def test_named_session_decay_leaves_default_untouched(self):
         default = SessionManager.get_default_session()
         default.intent_context = {"person": {"value": "Bob",
                                              "turns_remaining": 3}}
         before = copy.deepcopy(default.intent_context)
 
+        sess = Session("foreign-session")
+        sess.intent_context = {"person": {"value": "Bob", "turns_remaining": 3}}
         svc = _make_service()
-        # a foreign session's pre-match snapshot, for an id nobody registered
-        result = svc._apply_post_match_decay(
-            "ghost-session", {"person": {"value": "Bob", "turns_remaining": 3}})
+        svc._apply_post_match_decay(
+            sess, {"person": {"value": "Bob", "turns_remaining": 3}})
 
-        self.assertIsNone(result, "unknown session must be a no-op")
+        self.assertEqual(sess.intent_context["person"]["turns_remaining"], 2)
         self.assertEqual(
             SessionManager.get_default_session().intent_context, before,
             "the default session's intent_context must be untouched")
 
-    def test_registered_session_still_decays(self):
-        # guard: the no-op branch must not have disabled decay outright
+    def test_named_session_decays(self):
         sess = Session("real-session")
         sess.intent_context = {"person": {"value": "Bob", "turns_remaining": 3}}
-        SessionManager.update(sess)
         svc = _make_service()
         svc._apply_post_match_decay(
-            "real-session", {"person": {"value": "Bob", "turns_remaining": 3}})
-        self.assertEqual(
-            SessionManager.sessions["real-session"]
-            .intent_context["person"]["turns_remaining"], 2)
+            sess, {"person": {"value": "Bob", "turns_remaining": 3}})
+        self.assertEqual(sess.intent_context["person"]["turns_remaining"], 2)
 
 
 
@@ -455,6 +453,7 @@ from unittest.mock import patch  # noqa: E402
 from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch  # noqa: E402
 from ovos_core.intent_services.manifest import IntentManifest  # noqa: E402
 from ovos_core.intent_services.dispatcher import IntentDispatcher  # noqa: E402
+from ovos_core.intent_services.working_session import working_session  # noqa: E402
 
 
 class TestOrchestratorGate(unittest.TestCase):
@@ -473,7 +472,8 @@ class TestOrchestratorGate(unittest.TestCase):
             svc.intent_manifest._on_register(Message(
                 "ovos.intent.register.keyword",
                 {"skill_id": "lights.skill", "intent_name": "on",
-                 "lang": "en-US", "requires_context": list(requires)}, {}))
+                 "lang": "en-US", "requires_context": list(requires)},
+                {"skill_id": "lights.skill"}))
         return svc
 
     def _session(self, intent_context=None):
@@ -534,7 +534,8 @@ class TestOrchestratorSlotFill(unittest.TestCase):
         svc.intent_manifest._on_register(Message(
             "ovos.intent.register.keyword",
             {"skill_id": "lights.skill", "intent_name": "on", "lang": "en-US",
-             "requires_context": list(requires), "required": list(slot_names)}, {}))
+             "requires_context": list(requires), "required": list(slot_names)},
+            {"skill_id": "lights.skill"}))
         return svc
 
     def _session(self, intent_context):
@@ -610,12 +611,10 @@ class TestDecayPropagatesToTerminalEmissions(unittest.TestCase):
 
     def setUp(self):
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
     def tearDown(self):
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
     def _run_full_dispatch(self, sess):
@@ -660,9 +659,9 @@ class TestDecayPropagatesToTerminalEmissions(unittest.TestCase):
     def test_decrement_actually_runs(self):
         sess = Session("decay-sanity")
         sess.intent_context = {"person": {"value": "Bob", "turns_remaining": 3}}
-        self._run_full_dispatch(sess)
-        managed = SessionManager.sessions["decay-sanity"].intent_context
-        self.assertEqual(managed["person"]["turns_remaining"], 2)
+        handled_frames, _ = self._run_full_dispatch(sess)
+        decayed = handled_frames[0].context["session"][INTENT_CONTEXT_FIELD]
+        self.assertEqual(decayed["person"]["turns_remaining"], 2)
 
     def test_terminal_emissions_carry_decayed_context(self):
         sess = Session("wire-sess")
@@ -693,25 +692,13 @@ class TestDecayPropagatesToTerminalEmissions(unittest.TestCase):
         self.assertEqual(
             turn2_session[INTENT_CONTEXT_FIELD]["person"]["turns_remaining"], 1)
 
-    @pytest.mark.xfail(strict=True, reason=_NEEDS_BUS_CLIENT_278)
-    def test_same_dispatch_exemption_still_holds(self):
-        # A key synced mid-round must not be decremented by the very round
-        # that produced it.
-        sess = Session("exempt-sess")
-        sess.intent_context = {"person": {"value": "Bob", "turns_remaining": 3}}
-        SessionManager.update(sess)
-
-        def _mid_round_sync(utts, lang, msg):
-            snap = SessionManager.sessions["exempt-sess"].serialize()
-            snap[INTENT_CONTEXT_FIELD] = {
-                "new.skill:flag": {"value": None, "turns_remaining": 1}}
-            SessionManager.handle_session_sync(_sync_msg(snap))
-            return None  # this matcher itself does not match
-
-        match = IntentHandlerMatch(match_type="lights.skill:on",
-                                   match_data={"conf": 1.0},
-                                   skill_id="lights.skill", utterance="turn on")
-
+    def test_key_written_in_round_is_not_decremented_by_that_round(self):
+        """§4.1: an entry a pipeline plugin writes onto the round's own
+        working session mid-dispatch is compared by value against its
+        pre-match snapshot, so this round's decay does not touch it -- an
+        entry it plants fresh and one whose value it changes are both
+        exempt. The write goes through ``working_session``, the §2.6-legal
+        in-round mutation path, not a bus push."""
         bus = FakeBus()
         SessionManager.connect_to_bus(bus)
         svc = _make_service()
@@ -721,33 +708,41 @@ class TestDecayPropagatesToTerminalEmissions(unittest.TestCase):
         svc.intent_manifest = IntentManifest(bus)
         svc.intent_dispatcher = IntentDispatcher(
             bus, timeout=0, on_terminal=svc._emit_utterance_handled)
+
+        match = IntentHandlerMatch(match_type="lights.skill:on",
+                                   match_data={"conf": 1.0},
+                                   skill_id="lights.skill", utterance="turn on")
+
+        def _writer(utts, lang, msg):
+            sess = working_session(msg)
+            sess.intent_context["new.skill:flag"] = {"value": None,
+                                                     "turns_remaining": 1}
+            sess.intent_context["person"] = {"value": "Ann", "turns_remaining": 3}
+            return None
+
         svc.get_pipeline = lambda session: [
-            ("mid-round-sync", _mid_round_sync),
-            ("fake-high", lambda utts, lang, msg: match)]
+            ("writer", _writer), ("fake-high", lambda u, l, m: match)]
 
-        handled_frames = []
-        bus.on("ovos.utterance.handled", handled_frames.append)
+        received, handled = [], []
+        bus.on("lights.skill:on", received.append)
+        bus.on("ovos.utterance.handled", handled.append)
 
-        received = []
-
-        def _fake_handler(message):
-            SessionManager.get(message)
-            received.append(message)
-        bus.on("lights.skill:on", _fake_handler)
-
-        msg = Message("recognizer_loop:utterance",
-                      data={"utterances": ["turn on"]},
-                      context={"session": SessionManager.sessions["exempt-sess"].serialize()})
-        svc.handle_utterance(msg)
-
+        carrier = Session("exempt-sess")
+        carrier.intent_context = {"person": {"value": "Bob", "turns_remaining": 3}}
+        svc.handle_utterance(Message("recognizer_loop:utterance",
+                                     {"utterances": ["turn on"]},
+                                     {"session": carrier.serialize()}))
         self.assertEqual(len(received), 1, "handler was never dispatched")
-        bus.emit(Message("mycroft.skill.handler.complete",
-                         {}, {"skill_id": "lights.skill",
-                              "session": received[0].context.get("session")}))
+        bus.emit(Message("mycroft.skill.handler.complete", {},
+                         {"skill_id": "lights.skill",
+                          "session": received[0].context.get("session")}))
 
-        ctx = handled_frames[0].context["session"][INTENT_CONTEXT_FIELD]
-        self.assertEqual(ctx["person"]["turns_remaining"], 2)
+        ctx = handled[0].context["session"][INTENT_CONTEXT_FIELD]
+        # written during the round -> exempt from this round's decay
         self.assertEqual(ctx["new.skill:flag"]["turns_remaining"], 1)
+        # value CHANGED during the round -> also exempt (value comparison)
+        self.assertEqual(ctx["person"]["turns_remaining"], 3)
+        self.assertEqual(ctx["person"]["value"], "Ann")
 
 
 # ---------------------------------------------------------------------------
@@ -760,7 +755,6 @@ class TestRequiredSlotFilledFromContext(unittest.TestCase):
 
     def setUp(self):
         SessionManager.sessions = {"default": Session("default")}
-        SessionManager.default_session = SessionManager.sessions["default"]
         SessionManager.bus = None
 
     tearDown = setUp
@@ -777,7 +771,8 @@ class TestRequiredSlotFilledFromContext(unittest.TestCase):
              "lang": "en-US",
              "required": ["location"],
              "required_slots": ["location"],
-             "requires_context": [{"key": "location", "scope": "shared"}]}, {}))
+             "requires_context": [{"key": "location", "scope": "shared"}]},
+            {"skill_id": "weather.skill"}))
         match = IntentHandlerMatch(match_type="weather.skill:forecast",
                                    match_data={"conf": 1.0},
                                    skill_id="weather.skill",

@@ -24,6 +24,23 @@ from ovos_utils.fakebus import FakeBus
 from ovos_workshop.permissions import ConverseMode, ConverseActivationMode
 
 from ovos_core.intent_services.converse_service import ConverseService
+from ovos_core.intent_services.working_session import close_round, open_round
+
+
+def _round(msg_type: str, data: dict, session: Session,
+           carrier: Session = None) -> Message:
+    """A Message inside an open utterance round whose working session is
+    ``session``.
+
+    ``carrier`` is what the Message itself declares in
+    ``context["session"]`` — pass a stale snapshot to prove the round's
+    session is what gets written, per OVOS-SESSION-2 §2.6.
+    """
+    msg = Message(msg_type, data=data,
+                  context={"session": (carrier or session).serialize(),
+                           "utterance_id": f"uid-{session.session_id}"})
+    open_round(msg, session)
+    return msg
 
 
 def _make_service() -> ConverseService:
@@ -33,6 +50,122 @@ def _make_service() -> ConverseService:
     svc.config = {}
     svc._consecutive_activations = {}
     return svc
+
+
+# ---------------------------------------------------------------------------
+# get_active_skills
+# ---------------------------------------------------------------------------
+
+class TestGetActiveSkillsCandidateSet(unittest.TestCase):
+    """OVOS-CONVERSE-1 §2.1: "session.converse_handlers is this
+    specification's converse eligibility list ... It is distinct from
+    session.active_handlers (OVOS-PIPELINE-1 §7.1), which is the
+    dispatch-recency record used by the stop cascade." The converse
+    plugin's candidate set MUST be read from converse_handlers."""
+
+    def test_reads_converse_handlers_not_active_handlers(self):
+        sess = Session("s")
+        sess.activate_skill("stopped_skill")  # active_handlers only
+        sess.add_converse_handler("converse_skill")  # converse_handlers only
+
+        result = ConverseService.get_active_skills(session=sess)
+
+        self.assertEqual(result, ["converse_skill"])
+        self.assertNotIn("stopped_skill", result)
+
+    def test_targeted_stop_survivor_stays_a_candidate(self):
+        """§2.1: "A skill removed from active_handlers by a targeted stop
+        remains in converse_handlers and may still be offered converse
+        turns." """
+        sess = Session("s")
+        sess.add_converse_handler("skill_a")
+        sess.deactivate_skill("skill_a")  # targeted-stop-style removal
+
+        result = ConverseService.get_active_skills(session=sess)
+
+        self.assertEqual(result, ["skill_a"])
+
+
+# ---------------------------------------------------------------------------
+# _prune_converse_handlers
+# ---------------------------------------------------------------------------
+
+class TestPruneConverseHandlers(unittest.TestCase):
+    """OVOS-CONVERSE-1 §3.2 TTL prune, reusing the existing
+    ``converse.timeout`` / ``converse.skill_timeouts`` deployment surface
+    (default 300s) rather than a second TTL key."""
+
+    def test_expired_entry_pruned_before_polling(self):
+        """§3.2: "prunes any entry whose age (now - activated_at) exceeds T"
+        at the "Pre-converse" boundary, "immediately before a converse
+        plugin (§4) begins its poll iteration for the current utterance."
+        """
+        svc = _make_service()
+        svc.config = {"timeout": 60}
+        sess = Session("s")
+        now = time.time()
+        sess.add_converse_handler("stale_skill", activated_at=now - 120)
+        sess.add_converse_handler("fresh_skill", activated_at=now - 5)
+
+        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
+                   return_value=sess):
+            svc._prune_converse_handlers(Message("test"))
+
+        remaining = ConverseService.get_active_skills(session=sess)
+        self.assertNotIn("stale_skill", remaining)
+        self.assertIn("fresh_skill", remaining)
+
+    def test_default_300s_timeout_applied_when_unconfigured(self):
+        """No ``converse.timeout`` configured falls back to the existing
+        300s default -- a deployment without any converse config still gets
+        a real window, unlike a second, empty TTL key would."""
+        svc = _make_service()
+        sess = Session("s")
+        now = time.time()
+        sess.add_converse_handler("old_skill", activated_at=now - 400)
+        sess.add_converse_handler("recent_skill", activated_at=now - 10)
+
+        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
+                   return_value=sess):
+            svc._prune_converse_handlers(Message("test"))
+
+        remaining = ConverseService.get_active_skills(session=sess)
+        self.assertNotIn("old_skill", remaining)
+        self.assertIn("recent_skill", remaining)
+
+    def test_per_skill_timeout_override_respected(self):
+        """A ``converse.skill_timeouts`` per-skill override takes precedence
+        over the default window."""
+        svc = _make_service()
+        svc.config = {"skill_timeouts": {"short_skill": 5}, "timeout": 300}
+        sess = Session("s")
+        now = time.time()
+        sess.add_converse_handler("short_skill", activated_at=now - 10)
+        sess.add_converse_handler("long_skill", activated_at=now - 10)
+
+        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
+                   return_value=sess):
+            svc._prune_converse_handlers(Message("test"))
+
+        remaining = ConverseService.get_active_skills(session=sess)
+        self.assertNotIn("short_skill", remaining)
+        self.assertIn("long_skill", remaining)
+
+    def test_response_mode_holder_exempt_from_prune(self):
+        """§2.1: the response-mode holder MUST NOT be pruned by the §3.2
+        TTL, even when its entry is otherwise stale."""
+        svc = _make_service()
+        svc.config = {"timeout": 60}
+        sess = Session("s")
+        now = time.time()
+        sess.add_converse_handler("holder_skill", activated_at=now - 120)
+        sess.response_mode = {"skill_id": "holder_skill", "expires_at": now + 60}
+
+        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
+                   return_value=sess):
+            svc._prune_converse_handlers(Message("test"))
+
+        self.assertIn("holder_skill", ConverseService.get_active_skills(session=sess))
 
 
 # ---------------------------------------------------------------------------
@@ -212,58 +345,6 @@ class TestCollectConverseSkills(unittest.TestCase):
         emitted_types = [c[0][0].msg_type for c in svc.bus.emit.call_args_list]
         self.assertTrue(any("skill_a" in t for t in emitted_types))
         self.assertFalse(any("skill_b" in t for t in emitted_types))
-
-
-# ---------------------------------------------------------------------------
-# _check_converse_timeout
-# ---------------------------------------------------------------------------
-
-class TestCheckConverseTimeout(unittest.TestCase):
-    """Tests for the timestamp-based skill timeout filtering."""
-
-    def test_skills_within_default_timeout_stay(self):
-        """Skills whose timestamp is recent enough survive the filter."""
-        svc = _make_service()
-        sess = Session("s")
-        now = time.time()
-        sess.active_skills = [("skill_a", now - 10)]  # 10 s ago — within 300 s default
-
-        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
-                   return_value=sess):
-            svc._check_converse_timeout(Message("test"))
-
-        self.assertEqual(len(sess.active_skills), 1)
-        self.assertEqual(sess.active_skills[0][0], "skill_a")
-
-    def test_skills_past_default_timeout_removed(self):
-        """Skills older than the default timeout (300 s) are removed."""
-        svc = _make_service()
-        sess = Session("s")
-        now = time.time()
-        sess.active_skills = [("old_skill", now - 400)]  # 400 s ago — beyond default
-
-        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
-                   return_value=sess):
-            svc._check_converse_timeout(Message("test"))
-
-        self.assertEqual(sess.active_skills, [])
-
-    def test_per_skill_timeout_override_respected(self):
-        """A per-skill timeout override takes precedence over the default."""
-        svc = _make_service()
-        svc.config = {"skill_timeouts": {"short_skill": 5}, "timeout": 300}
-        sess = Session("s")
-        now = time.time()
-        # short_skill has a 5-second timeout; 10 seconds old → should be removed
-        sess.active_skills = [("short_skill", now - 10), ("long_skill", now - 10)]
-
-        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
-                   return_value=sess):
-            svc._check_converse_timeout(Message("test"))
-
-        remaining = [s[0] for s in sess.active_skills]
-        self.assertNotIn("short_skill", remaining)
-        self.assertIn("long_skill", remaining)
 
 
 # ---------------------------------------------------------------------------
@@ -538,7 +619,7 @@ class TestMatch(unittest.TestCase):
              patch("ovos_core.intent_services.converse_service.SessionManager.get",
                    return_value=sess), \
              patch.object(svc, "_collect_converse_skills", return_value=["skill_a"]), \
-             patch.object(svc, "_check_converse_timeout"):
+             patch.object(svc, "_prune_converse_handlers"):
             result = svc.match(["hello"], "en-US", Message("test", context={}))
 
         self.assertIsNotNone(result)
@@ -557,7 +638,7 @@ class TestMatch(unittest.TestCase):
              patch("ovos_core.intent_services.converse_service.SessionManager.get",
                    return_value=sess), \
              patch.object(svc, "_collect_converse_skills", return_value=[]), \
-             patch.object(svc, "_check_converse_timeout"):
+             patch.object(svc, "_prune_converse_handlers"):
             result = svc.match(["hello"], "en-US", Message("test", context={}))
 
         self.assertIsNone(result)
@@ -573,7 +654,7 @@ class TestMatch(unittest.TestCase):
              patch("ovos_core.intent_services.converse_service.SessionManager.get",
                    return_value=sess), \
              patch.object(svc, "_collect_converse_skills", return_value=["skill_a"]), \
-             patch.object(svc, "_check_converse_timeout"):
+             patch.object(svc, "_prune_converse_handlers"):
             result = svc.match(["hello"], "en-US", Message("test", context={}))
 
         self.assertIsNone(result)
@@ -587,7 +668,7 @@ class TestMatch(unittest.TestCase):
              patch("ovos_core.intent_services.converse_service.SessionManager.get",
                    return_value=sess), \
              patch.object(svc, "_collect_converse_skills", return_value=[]), \
-             patch.object(svc, "_check_converse_timeout"):
+             patch.object(svc, "_prune_converse_handlers"):
             result = svc.match(["hello"], "en-US", Message("test", context={}))
 
         self.assertIsNone(result)
@@ -606,7 +687,7 @@ class TestMatch(unittest.TestCase):
              patch("ovos_core.intent_services.converse_service.SessionManager.get",
                    return_value=sess), \
              patch.object(svc, "_collect_converse_skills", return_value=["skill_a"]), \
-             patch.object(svc, "_check_converse_timeout"):
+             patch.object(svc, "_prune_converse_handlers"):
             result = svc.match(["hello"], "en-US", Message("test", context={}))
 
         self.assertIsNone(result)
@@ -618,12 +699,12 @@ class TestMatch(unittest.TestCase):
 
 class TestMatchFoldChainSurvival(unittest.TestCase):
     """`match()` folds `message` ONCE (legitimate lifecycle entry) and must
-    thread that resolved session through `_check_converse_timeout` and
+    thread that resolved session through `_prune_converse_handlers` and
     `_collect_converse_skills` rather than letting either re-resolve via
     `SessionManager.get(message)` - a second fold of the SAME (now stale
-    relative to the timeout filter) message would undo the timeout filter's
-    write. These tests exercise the REAL registry end to end (no mocking of
-    SessionManager.get / _check_converse_timeout / _collect_converse_skills)
+    relative to the TTL prune) message would undo the prune's write. These
+    tests exercise the REAL registry end to end (no mocking of
+    SessionManager.get / _prune_converse_handlers / _collect_converse_skills)
     so they catch a regression to per-step re-folding."""
 
     def setUp(self):
@@ -635,32 +716,32 @@ class TestMatchFoldChainSurvival(unittest.TestCase):
         SessionManager.sessions.update(self._saved_sessions)
 
     def test_timeout_filtered_skill_stays_filtered_through_collect_converse(self):
-        """A skill removed by the timeout filter must not reappear because
+        """A skill removed by the TTL prune must not reappear because
         `_collect_converse_skills` re-folded the same stale message and
-        restored the client's originally-declared (pre-filter) active_skills
-        list."""
+        restored the client's originally-declared (pre-prune)
+        converse_handlers list."""
         bus = FakeBus()
         svc = _make_service()
         now = time.time()
         sess = Session("named-match-1")
-        # client declares both skills as active; skill_old is long expired
-        sess.active_skills = [("skill_old", now - 400), ("skill_new", now - 1)]
-        SessionManager.sessions[sess.session_id] = sess
+        # both skills are converse candidates on the round; skill_old is
+        # long expired (past the 300s default converse.timeout)
+        sess.add_converse_handler("skill_old", activated_at=now - 400)
+        sess.add_converse_handler("skill_new", activated_at=now - 1)
 
-        msg = Message("recognizer_loop:utterance",
-                      data={"utterances": ["hello"]},
-                      context={"session": sess.serialize()})
+        msg = _round("recognizer_loop:utterance",
+                     {"utterances": ["hello"]}, sess)
 
         # no skill is listening on skill.converse.pong, so _collect_converse_skills
         # will time out its 0.5s wait with an empty want_converse - match()
-        # returns None, which is fine, we only care about the registry's
-        # active_skills state afterward.
+        # returns None, which is fine, we only care about the working
+        # session's converse_handlers state afterward.
         svc.match(["hello"], "en-US", msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        remaining = [s[0] for s in live.active_skills]
+        remaining = [h["skill_id"] for h in sess.converse_handlers]
         self.assertNotIn("skill_old", remaining)
         self.assertIn("skill_new", remaining)
+        close_round(msg)
 
 
 # ---------------------------------------------------------------------------
@@ -763,53 +844,42 @@ class TestActivateDeactivateSkillRequestHandlers(unittest.TestCase):
 class TestGetResponseHandlers(unittest.TestCase):
     """Tests for the get_response enable/disable bus handlers.
 
-    These tests exercise the REAL SessionManager.sessions registry (no
-    mocking of SessionManager.get), mirroring
-    test_intent_service_extended.py's registry-first test shape for #857.
-    setUp/tearDown save+clear the real registry so a session id reused
-    across tests in this module (e.g. "s") can never leak state between
-    them and can never accidentally satisfy the registry-first lookup
-    with a stale entry left by an earlier test.
+    A get_response toggle is a bus event a skill emits while its round is in
+    flight, so the write belongs on that round's working session
+    (OVOS-SESSION-2 §2.6). These tests drive the real handlers inside a real
+    open round and assert on the session object the round is running on.
     """
-
-    def setUp(self):
-        self._saved_sessions = dict(SessionManager.sessions)
-        SessionManager.sessions.clear()
 
     def tearDown(self):
         SessionManager.sessions.clear()
-        SessionManager.sessions.update(self._saved_sessions)
+        SessionManager.reset_default_session()
 
     def test_handle_get_response_enable_sets_response_state(self):
         """enable handler puts the skill into RESPONSE utterance state."""
         sess = Session("s")
         sess.activate_skill("skill_a")
-        SessionManager.sessions[sess.session_id] = sess
-        msg = Message("skill.converse.get_response.enable",
-                      data={"skill_id": "skill_a"},
-                      context={"session": sess.serialize()})
+        msg = _round("skill.converse.get_response.enable",
+                     {"skill_id": "skill_a"}, sess)
 
-        with patch("ovos_core.intent_services.converse_service.SessionManager.sync"):
-            ConverseService.handle_get_response_enable(msg)
+        ConverseService.handle_get_response_enable(msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertEqual(live.utterance_states.get("skill_a"), UtteranceState.RESPONSE)
+        self.assertEqual(sess.utterance_states.get("skill_a"),
+                         UtteranceState.RESPONSE)
+        close_round(msg)
 
     def test_handle_get_response_disable_restores_intent_state(self):
         """disable handler removes the skill from RESPONSE state."""
         sess = Session("s")
         sess.activate_skill("skill_a")
         sess.enable_response_mode("skill_a")
-        SessionManager.sessions[sess.session_id] = sess
-        msg = Message("skill.converse.get_response.disable",
-                      data={"skill_id": "skill_a"},
-                      context={"session": sess.serialize()})
+        msg = _round("skill.converse.get_response.disable",
+                     {"skill_id": "skill_a"}, sess)
 
-        with patch("ovos_core.intent_services.converse_service.SessionManager.sync"):
-            ConverseService.handle_get_response_disable(msg)
+        ConverseService.handle_get_response_disable(msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertNotEqual(live.utterance_states.get("skill_a"), UtteranceState.RESPONSE)
+        self.assertNotEqual(sess.utterance_states.get("skill_a"),
+                            UtteranceState.RESPONSE)
+        close_round(msg)
 
     def test_handle_get_response_enable_syncs_default_session(self):
         """enable handler calls SessionManager.sync for the default session."""
@@ -841,135 +911,99 @@ class TestGetResponseHandlers(unittest.TestCase):
         mock_sync.assert_called_once()
 
     def test_get_response_enable_survives_stale_named_session_snapshot(self):
-        """Wave-3 regression (converse write-path counterpart to #857):
-        a NAMED session's get_response state written by
-        handle_get_response_enable must land on the LIVE registry entry,
-        not a copy folded from a stale client message snapshot. Before the
-        registry-first fix, `SessionManager.get(message)` folds the
-        message's stale snapshot onto the registry entry first
-        (full-replace for named sessions via `update_from`), then the
-        handler's `enable_response_mode` write lands on that folded copy -
-        the write is visible on the return value but is never actually
-        durable proof of a *registry* write when `.get` is mocked, which is
-        exactly how the pre-fix bug hid in the two tests above. Here we
-        register a live entry, drive the handler with an intentionally
-        STALE message snapshot (unaware of the live entry's other state),
-        and assert the live registry entry itself picked up the write."""
+        """A named session's get_response write lands on the round's working
+        session, and the stale snapshot the Message happens to carry does not
+        revise it (OVOS-SESSION-2 §2.6).
+
+        The Message declares a snapshot unaware of skill_b's activation. If
+        the handler wrote to a session folded from that carrier, skill_b's
+        activation would be gone and the write would land on a throwaway the
+        round never sees again — a named session has no registry entry to
+        fall back on (§2.2)."""
         sess = Session("named-converse-1")
         sess.activate_skill("skill_a")
-        sess.activate_skill("skill_b")  # pre-existing state the stale snapshot doesn't know about
-        SessionManager.sessions[sess.session_id] = sess
+        sess.activate_skill("skill_b")  # state the stale snapshot doesn't know about
 
         stale = Session(sess.session_id)  # unaware of skill_b's activation
-        msg = Message("skill.converse.get_response.enable",
-                      data={"skill_id": "skill_a"},
-                      context={"session": stale.serialize()})
+        msg = _round("skill.converse.get_response.enable",
+                     {"skill_id": "skill_a"}, sess, carrier=stale)
 
-        with patch("ovos_core.intent_services.converse_service.SessionManager.sync"):
-            ConverseService.handle_get_response_enable(msg)
+        ConverseService.handle_get_response_enable(msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertEqual(live.utterance_states.get("skill_a"), UtteranceState.RESPONSE)
-        # the registry entry's pre-existing state must not have been wiped
-        # by the stale snapshot fold
-        self.assertTrue(live.is_active("skill_b"))
+        self.assertEqual(sess.utterance_states.get("skill_a"),
+                         UtteranceState.RESPONSE)
+        self.assertTrue(sess.is_active("skill_b"))
+        close_round(msg)
 
     def test_get_response_disable_survives_stale_named_session_snapshot(self):
-        """Same regression as
+        """Same as
         `test_get_response_enable_survives_stale_named_session_snapshot`,
-        for `handle_get_response_disable` (adversarial review finding F4:
-        this site's registry-first fix had no test that actually drove a
-        stale snapshot, so it could regress silently - the previous test
-        registered a session and serialized THAT SAME session for the
-        message context, which the fold cannot distinguish from a correct
-        write since there was nothing else on the registry entry for the
-        fold to wipe)."""
+        for `handle_get_response_disable`."""
         sess = Session("named-converse-4")
         sess.activate_skill("skill_a")
         sess.enable_response_mode("skill_a")
-        sess.activate_skill("skill_b")  # pre-existing state the stale snapshot doesn't know about
-        SessionManager.sessions[sess.session_id] = sess
+        sess.activate_skill("skill_b")  # state the stale snapshot doesn't know about
 
         stale = Session(sess.session_id)  # unaware of skill_b's activation
-        msg = Message("skill.converse.get_response.disable",
-                      data={"skill_id": "skill_a"},
-                      context={"session": stale.serialize()})
+        msg = _round("skill.converse.get_response.disable",
+                     {"skill_id": "skill_a"}, sess, carrier=stale)
 
-        with patch("ovos_core.intent_services.converse_service.SessionManager.sync"):
-            ConverseService.handle_get_response_disable(msg)
+        ConverseService.handle_get_response_disable(msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertNotEqual(live.utterance_states.get("skill_a"), UtteranceState.RESPONSE)
-        # the registry entry's pre-existing state must not have been wiped
-        # by the stale snapshot fold
-        self.assertTrue(live.is_active("skill_b"))
+        self.assertNotEqual(sess.utterance_states.get("skill_a"),
+                            UtteranceState.RESPONSE)
+        self.assertTrue(sess.is_active("skill_b"))
+        close_round(msg)
 
-    def test_activate_skill_folds_client_blacklist_and_applies_write(self):
-        """Fold-order contract regression (adversarial review finding F1):
-        `activate_skill`/`deactivate_skill` stamp the resolved session back
-        onto the outgoing wire message (`message.context["session"] =
-        session.serialize()`), so - unlike the incidental get_response
-        handlers - they must NOT bypass the fold. The client's own
-        declarations (here, a freshly-declared blacklist entry the registry
-        doesn't know about yet) must win per SESSION-2 last-writer-wins,
-        and the activation write must still land on top of that fold.
+    def test_activate_skill_writes_the_working_session(self):
+        """`activate_skill` writes the round's working session and stamps that
+        session onto the outgoing wire message.
 
-        Before this was corrected (an earlier revision of this branch
-        wrongly applied the registry-first bypass here), the client's
-        blacklist declaration would be silently discarded and stamped out
-        of the outgoing message - a client-blacklisted skill could read as
-        not-blacklisted downstream."""
+        The activation request carries a snapshot of its own. Per
+        OVOS-SESSION-2 §2.6 that snapshot does not revise the working
+        session, so a blacklist the request declares does not reach the round
+        — the round's own blacklist, arrived at the §5.1 intake, is what the
+        outgoing message carries."""
         bus = FakeBus()
         svc = ConverseService(bus=bus, config={})
         sess = Session("named-converse-2")
-        SessionManager.sessions[sess.session_id] = sess
+        sess.blacklisted_skills = ["skill_y"]
 
-        # client's message declares a blacklist entry the registry entry
-        # does not have yet
         declaring = Session(sess.session_id)
         declaring.blacklisted_skills = ["skill_x"]
-        msg = Message("intent.service.skills.activate",
-                      data={"skill_id": "skill_a"},
-                      context={"session": declaring.serialize()})
+        msg = _round("intent.service.skills.activate",
+                     {"skill_id": "skill_a"}, sess, carrier=declaring)
 
         svc.activate_skill("skill_a", "skill_a", msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        # the write applied on top of the fold
-        self.assertTrue(live.is_active("skill_a"))
-        # the client's declaration folded onto the registry entry
-        self.assertIn("skill_x", live.blacklisted_skills)
-        # and was NOT stamped out of the outgoing wire message
-        self.assertIn("skill_x", msg.context["session"]["blacklisted_skills"])
+        self.assertTrue(sess.is_active("skill_a"))
+        self.assertEqual(msg.context["session"]["blacklisted_skills"],
+                         ["skill_y"])
+        close_round(msg)
 
-    def test_deactivate_skill_folds_client_blacklist_and_applies_write(self):
-        """Same fold-order contract as above, for `deactivate_skill`.
+    def test_deactivate_skill_writes_the_working_session(self):
+        """Same as above for `deactivate_skill`.
 
-        `declaring` must itself declare skill_a as active - otherwise the
-        fold makes `session.is_active(skill_id)` False and
-        `deactivate_skill`'s write branch (and its
-        `message.context["session"] = ...` re-stamp) never executes at
-        all; the assertions would then pass trivially off `declaring`'s
-        own pre-serialized context rather than off the actual write."""
+        The working session must itself have skill_a active, or the write
+        branch (and its wire re-stamp) never runs and the assertions would
+        pass off the carrier rather than off an actual write."""
         bus = FakeBus()
         svc = ConverseService(bus=bus, config={})
         sess = Session("named-converse-3")
         sess.activate_skill("skill_a")
-        SessionManager.sessions[sess.session_id] = sess
+        sess.blacklisted_skills = ["skill_y"]
 
         declaring = Session(sess.session_id)
-        declaring.activate_skill("skill_a")  # must fold in as active for the write branch to run
         declaring.blacklisted_skills = ["skill_x"]
-        msg = Message("intent.service.skills.deactivate",
-                      data={"skill_id": "skill_a"},
-                      context={"session": declaring.serialize()})
+        msg = _round("intent.service.skills.deactivate",
+                     {"skill_id": "skill_a"}, sess, carrier=declaring)
 
         svc.deactivate_skill("skill_a", "skill_a", msg)
 
-        live = SessionManager.sessions[sess.session_id]
-        self.assertFalse(live.is_active("skill_a"))
-        self.assertIn("skill_x", live.blacklisted_skills)
-        self.assertIn("skill_x", msg.context["session"]["blacklisted_skills"])
+        self.assertFalse(sess.is_active("skill_a"))
+        self.assertEqual(msg.context["session"]["blacklisted_skills"],
+                         ["skill_y"])
+        close_round(msg)
 
 
 # ---------------------------------------------------------------------------
@@ -1083,11 +1117,20 @@ class TestConverseHandlerLifecycle(unittest.TestCase):
         """When no converse.response arrives, the lifecycle errors out (a
         mycroft.skill.handler.error terminal), patched to a tiny timeout."""
         svc, captured = self._service_with_capture()
+        # the timeout fires on a background Timer thread; wait on an Event
+        # the capture callback itself sets when the error message lands,
+        # rather than polling wall time, so the assertion is driven by the
+        # handler's own emission and not by how fast the runner schedules it.
+        error_seen = threading.Event()
+        svc.bus.on("message", lambda s: error_seen.set()
+                   if Message.deserialize(s).msg_type == "mycroft.skill.handler.error"
+                   else None)
         msg = Message("converse:skill", {"skill_id": "skill_a",
                                          "utterances": ["hello"]})
         with patch("ovos_core.intent_services.converse_service.CONVERSE_HANDLER_TIMEOUT", 0.05):
             svc.handle_converse(msg)
-            time.sleep(0.2)
+            self.assertTrue(error_seen.wait(timeout=10),
+                            "mycroft.skill.handler.error was never emitted")
         topics = [m.msg_type for m in captured]
         self.assertIn("mycroft.skill.handler.error", topics)
         err = next(m for m in captured
@@ -1320,6 +1363,26 @@ class TestBroadcastContest(unittest.TestCase):
         result = self._round(svc, sess, ["new_skill", "old_skill"])
 
         self.assertEqual(result, ["old_skill"])
+
+    def test_broadcast_candidates_are_converse_handlers_not_active_handlers(self):
+        """§2.1/§4.2: the broadcast leg's candidate set is
+        session.converse_handlers, read via the real (unpatched)
+        get_active_skills -- a skill present only in converse_handlers
+        (never activated on active_handlers) is polled and can claim."""
+        svc = _make_service()
+        sess = Session("s")
+        sess.add_converse_handler("skill_a")
+        skill = _FakeSkill(svc.bus, "skill_a", claims=True,
+                           candidates=["skill_a"])
+        msg = Message("test", {"utterances": ["hello"], "lang": "en-US"},
+                      {"utterance_id": "round-1", "session": sess.serialize()})
+
+        with patch("ovos_core.intent_services.converse_service.SessionManager.get",
+                   return_value=sess):
+            result = svc._collect_converse_skills(msg)
+
+        self.assertEqual(result, ["skill_a"])
+        self.assertIn("ovos.converse.ping", skill.pings_seen)
 
     # -- DEFECT: a candidate answering twice was counted twice -----------
 
