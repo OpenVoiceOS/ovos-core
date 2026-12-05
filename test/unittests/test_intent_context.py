@@ -553,7 +553,7 @@ class TestOrchestratorSlotFill(unittest.TestCase):
         sess = self._session(
             {"lights.skill:room": {"value": "kitchen", "turns_remaining": 2}})
         reply = Message("lights:on", {})
-        svc._apply_context_slots(self._match(), sess, reply)
+        svc._apply_context_slots(self._match(), sess, reply, sess.lang)
         self.assertEqual(reply.data.get("room"), "kitchen")
 
     def test_utterance_value_wins(self):
@@ -564,7 +564,7 @@ class TestOrchestratorSlotFill(unittest.TestCase):
                                    match_data={"room": "bedroom"},
                                    skill_id="lights.skill", utterance="turn on")
         reply = Message("lights:on", dict(match.match_data))
-        svc._apply_context_slots(match, sess, reply)
+        svc._apply_context_slots(match, sess, reply, sess.lang)
         self.assertEqual(reply.data.get("room"), "bedroom")
 
     def test_ungated_intent_is_noop(self):
@@ -572,7 +572,7 @@ class TestOrchestratorSlotFill(unittest.TestCase):
         sess = self._session(
             {"lights.skill:room": {"value": "kitchen", "turns_remaining": 2}})
         reply = Message("lights:on", {})
-        svc._apply_context_slots(self._match(), sess, reply)
+        svc._apply_context_slots(self._match(), sess, reply, sess.lang)
         self.assertNotIn("room", reply.data)
 
     def test_reply_framework_field_does_not_block_context_fill(self):
@@ -586,7 +586,7 @@ class TestOrchestratorSlotFill(unittest.TestCase):
         reply = Message("lights:on", dict(match.match_data))
         reply.data["utterance"] = match.utterance
         reply.data["lang"] = "en-US"
-        svc._apply_context_slots(match, sess, reply)
+        svc._apply_context_slots(match, sess, reply, sess.lang)
         self.assertEqual(reply.data.get("utterance"), "kitchen")
 
     def test_match_data_slot_still_wins_over_context(self):
@@ -597,7 +597,7 @@ class TestOrchestratorSlotFill(unittest.TestCase):
                                    match_data={"room": "bedroom"},
                                    skill_id="lights.skill", utterance="turn on")
         reply = Message("lights:on", dict(match.match_data))
-        svc._apply_context_slots(match, sess, reply)
+        svc._apply_context_slots(match, sess, reply, sess.lang)
         self.assertEqual(reply.data.get("room"), "bedroom")
 
 

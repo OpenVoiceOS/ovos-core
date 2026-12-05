@@ -258,5 +258,48 @@ class TestAMatchedRoundDoesNotMoveTheStoreEither(unittest.TestCase):
         self.assertIn("en-US", self.matched_langs)
 
 
+class TestContextSlotsUseTheMatchLanguage(unittest.TestCase):
+    """CONTEXT-1 §7 looks the intent up in the language of the match, which
+    can differ from the session language."""
+
+    def test_a_slot_is_filled_for_an_intent_in_the_tagged_language(self):
+        bus = FakeBus()
+        SessionManager.sessions.clear()
+        SessionManager.reset_default_session()
+        SessionManager.bus = None
+        store = SessionManager.get_default_session()
+        store.lang = "nl-NL"
+        store.intent_context = {
+            "lights.skill:room": {"value": "kitchen", "turns_remaining": 3}}
+        service = _service(bus, ["nl-NL", "en-US"])
+        service.intent_manifest._on_register(Message(
+            "ovos.intent.register.keyword",
+            {"skill_id": "lights.skill", "intent_name": "on", "lang": "en-US",
+             "requires_context": ["room"], "required": ["room"]},
+            {"skill_id": "lights.skill"}))
+
+        def matcher(utterances, lang, message):
+            return IntentHandlerMatch(
+                match_type="lights.skill:on", match_data={"conf": 1.0},
+                skill_id="lights.skill", utterance=utterances[0])
+
+        service.get_pipeline = lambda session: [("fake", matcher)]
+        service._call_match_bounded = \
+            lambda pipeline, func, utts, lang, msg, sid: func(utts, lang, msg)
+        dispatched = []
+        bus.on("lights.skill:on", lambda msg: dispatched.append(
+            (msg.data.get("room"), msg.data.get("lang"))))
+        with unittest.mock.patch(
+                "ovos_core.intent_services.service.get_valid_languages",
+                return_value=["nl-NL", "en-US"]):
+            service.handle_utterance(Message(
+                "recognizer_loop:utterance",
+                {"utterances": ["turn on the light"]},
+                {"detected_lang": "en-US",
+                 "session": {"session_id": "default"}}))
+        self.assertEqual(dispatched, [("kitchen", "en-US")])
+        self.assertEqual(SessionManager.get_default_session().lang, "nl-NL")
+
+
 if __name__ == "__main__":
     unittest.main()

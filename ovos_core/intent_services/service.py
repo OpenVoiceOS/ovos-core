@@ -754,7 +754,7 @@ class IntentService:
                 sess.add_converse_handler(match.skill_id)
 
             # CONTEXT-1 §7: fill unfilled slots from live context
-            self._apply_context_slots(match, sess, reply)
+            self._apply_context_slots(match, sess, reply, lang)
 
             # CONTEXT-1 §4.2: decrement before dispatch
             sess = self._apply_post_match_decay(sess, pre_match_entries or {})
@@ -1028,11 +1028,11 @@ class IntentService:
         self.bus.emit(message.reply(SpecMessage.INTENT_UNMATCHED, message.data))
         self.bus.emit(message.reply(SpecMessage.UTTERANCE_HANDLED))
 
-    def _apply_context_slots(self, match: IntentHandlerMatch, sess: Session, reply: Message) -> None:
+    def _apply_context_slots(self, match: IntentHandlerMatch, sess: Session, reply: Message, lang: str) -> None:
         """CONTEXT-1 §7: fill unfilled slots of ``reply.data`` from ``sess.intent_context``,
         for engines that do not implement §7 themselves."""
         supplied = self._context_supplied_slots(
-            match, sess.session_id, sess.lang, sess.intent_context)
+            match, sess.session_id, lang, sess.intent_context)
         for key, value in supplied.items():
             reply.data[key] = value
         if supplied:
