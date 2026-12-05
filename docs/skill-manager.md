@@ -80,6 +80,8 @@ skillmanager.rescan  →  skillmanager.rescan.response  {"loaded": ["skill-id", 
 
 Both paths apply the same connectivity gating as the scan, and both wait until the manager is ready: before the startup load has run, they do nothing and leave the new skill to that load. The 30 s scan remains the backstop.
 
+The module `ovos_core/skill_upgrades.py` holds the upgrade handling and has no bus access. `installed_distributions` and `declared_skill_versions` read installed versions from package metadata without importing anything. `UpgradeTracker` records a baseline of installed versions with `set_baseline`. Its `forget_upgraded_dependencies` compares the installed versions with that baseline and drops the cached modules of each changed distribution, so the next load reads the new code. `modules_of` and `modules_to_forget` find which modules to drop. Modules in `PROTECTED_RUNTIME_MODULES` and every package already imported when the tracker starts are never dropped, because a change to these needs a restart.
+
 ## Unloading After an Uninstall
 
 `SkillsStore` reloads `ovos-plugin-manager` before it reports a completed uninstall, so `find_skill_plugins()` no longer returns the removed package. On that report the manager compares the loaded plugin skills with what is still discoverable and shuts down every one that is gone:
