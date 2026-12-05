@@ -15,11 +15,11 @@ dependencies = [
     "packaging>=20.0",
     "python-dateutil>=2.6, <3.0",
     "combo-lock>=0.2.2, <0.4",
-    "ovos-utils>=0.13.9a1,<1.0.0",
+    "ovos-utils>=0.15.7a3,<1.0.0",
     # OVOS-SESSION-2 §5.1 arrival merge (SessionManager.fold_inbound) plus the
     # one-cycle ovos.session.sync compat shim (SessionManager.handle_session_sync)
     "ovos_bus_client>=2.11.13a1,<3.0.0",
-    "ovos-plugin-manager>=2.12.0a1,<3.0.0",
+    "ovos-plugin-manager>=2.12.0a1",
     "ovos-config>=2.1.4a5,<4.0.0",
     "ovos-workshop>=9.6.9a1,<10.0.0",
     "rapidfuzz>=3.6,<4.0",
@@ -73,7 +73,7 @@ plugins = [
     "ovos-adapt-parser>=1.6.1a1,<2.0.0",
     "ovos_ocp_pipeline_plugin>=1.1.28a1, <2.0.0",
     "ovos-persona>=0.9.0a15,<1.0.0",
-    "padacioso>=2.2.2a1,<3.0.0",
+    "padacioso>=2.4.2a1,<3.0.0",
     "ovos_padatious>=2.0.1a2,<3.0.0",
     "keyword-template-matcher>=0.1.3a1,<1.0.0",
     "ahocorasick-ner>=0.1.1,<1.0.0",
@@ -150,7 +150,7 @@ skills-en = [
 ]
 
 [project.scripts]
-ovos-core = "ovos_core.__main__:main"
+ovos-core = "ovos_core.__main__:cli"
 ovos-intent-service = "ovos_core.intent_services.service:launch_standalone"
 ovos-skill-installer = "ovos_core.skill_installer:launch_standalone"
 
