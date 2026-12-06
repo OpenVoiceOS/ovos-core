@@ -122,6 +122,13 @@ class StopService(ConfidenceMatcherPipeline):
                 candidates.append(skill_id)
         return candidates
 
+    def _has_active_handler(self, message: Message) -> bool:
+        """OVOS-STOP-1 §4.1 step 1: whether a skill other than this plugin holds
+        the ``response_mode`` or an ``active_handlers`` entry. The §6.3 blacklist is not applied."""
+        holder = self.get_response_mode_holder(message)
+        return any(skill_id and skill_id != self.pipeline_id
+                   for skill_id in [holder] + self.get_active_skills(message))
+
     def _collect_stop_skills(self, message: Message) -> List[str]:
         """OVOS-STOP-1 §4 ping-pong: ask each active skill whether it can
         stop, wait up to 0.5s (§4.1), and return the stoppable ones in
@@ -347,7 +354,7 @@ class StopService(ConfidenceMatcherPipeline):
 
         is_stop = self._locale.voc_match(utterance, 'stop', lang, exact=True)
         is_global_stop = self._locale.voc_match(utterance, 'global_stop', lang, exact=True) or \
-                         (is_stop and not self._stop_candidates(message))
+                         (is_stop and not self._has_active_handler(message))
 
         if is_global_stop:
             return self._global_stop(utterance, sess)
@@ -399,6 +406,9 @@ class StopService(ConfidenceMatcherPipeline):
         if stoppable:
             return self._targeted_unless_blacklisted(stoppable, utterance, sess, message)
 
+        # every candidate was filtered out (§4.1): decline
+        if self._has_active_handler(message):
+            return None
         # no candidates at all (§4.1 step 1) -> §5 global stop
         return self._global_stop(utterance, sess)
 

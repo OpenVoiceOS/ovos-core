@@ -759,6 +759,73 @@ class TestHandleStopConfirmationExtra(unittest.TestCase):
         self.assertEqual(self._audio_stops(svc), [])
 
 
+class TestBlacklistedSkillsStop(unittest.TestCase):
+    """OVOS-STOP-1 §4.1 and §6.3: a skill in ``blacklisted_skills`` is removed
+    from the stop candidates. It does not turn a generic stop into a global stop."""
+
+    def setUp(self):
+        self.svc = _make_service()
+        self.svc.bus.emit = MagicMock()
+
+    def _session(self, skill_ids, blacklisted=()):
+        """Activate ``skill_ids`` in order, so the last one is the most recent."""
+        sess = Session("s")
+        for skill_id in skill_ids:
+            sess.activate_skill(skill_id)
+        sess.blacklisted_skills = list(blacklisted)
+        return sess
+
+    def test_only_active_skill_blacklisted_declines(self):
+        """STOP-1 4.1: a filter that empties the candidates gives `None`, and no broadcast."""
+        sess = self._session(["skill_a"], blacklisted=["skill_a"])
+        message = _round_message("uid-1", sess)
+        with patch.object(self.svc._locale, "voc_match",
+                          side_effect=lambda utt, voc, lang, exact: voc == "stop"), \
+             patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch("ovos_core.intent_services.stop_service.match_one",
+                   return_value=("stop", 0.9)), \
+             patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                   return_value=sess):
+            self.assertIsNone(self.svc.match_high(["stop"], "en-US", message))
+            self.assertIsNone(self.svc.match_low(["stop"], "en-US", message))
+        self.assertEqual(self.svc.bus.emit.call_args_list, [])
+
+    def test_no_active_skill_low_confidence_stop_is_global(self):
+        """STOP-1 4.1 step 1: no active handler at all gives the global stop."""
+        sess = Session("s")
+        message = _round_message("uid-1", sess)
+        with patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch("ovos_core.intent_services.stop_service.match_one",
+                   return_value=("stop", 0.9)), \
+             patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                   return_value=sess):
+            match = self.svc.match_low(["stop"], "en-US", message)
+        self.assertEqual(match.match_type, GLOBAL_STOP)
+
+    def test_most_recent_blacklisted_targets_the_other_skill(self):
+        """STOP-1 6.3: the blacklisted most recent skill is skipped; the older one is the target."""
+        sess = self._session(["skill_a", "skill_b"], blacklisted=["skill_b"])
+        message = _round_message("uid-1", sess)
+        with patch.object(self.svc._locale, "voc_match",
+                          side_effect=lambda utt, voc, lang, exact: voc == "stop"), \
+             patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                   return_value=sess):
+            match = self.svc.match_high(["stop"], "en-US", message)
+        self.assertEqual(match.match_type, "skill_a:stop")
+        self.assertEqual(match.skill_id, "skill_a")
+
+    def test_global_stop_vocabulary_ignores_blacklist(self):
+        """STOP-1 3.2: explicit global-stop vocabulary gives the global stop even when every active skill is blacklisted."""
+        sess = self._session(["skill_a"], blacklisted=["skill_a"])
+        message = _round_message("uid-1", sess)
+        with patch.object(self.svc._locale, "voc_match",
+                          side_effect=lambda utt, voc, lang, exact: voc == "global_stop"), \
+             patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                   return_value=sess):
+            match = self.svc.match_high(["stop everything"], "en-US", message)
+        self.assertEqual(match.match_type, GLOBAL_STOP)
+
+
 class TestMatchMedium(unittest.TestCase):
 
     def setUp(self):
