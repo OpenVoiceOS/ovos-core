@@ -131,6 +131,12 @@ class StopService(ConfidenceMatcherPipeline):
         return any(skill_id and skill_id != self.pipeline_id
                    for skill_id in [holder] + self.get_active_skills(message))
 
+    def _global_stop_denied(self, sess) -> bool:
+        """The session blacklists ``<pipeline_id>:global_stop`` (OVOS-STOP-1 §6.3),
+        or this plugin's id (the orchestrator refuses its Match, OVOS-PIPELINE-1 §5.3)."""
+        return f"{self.pipeline_id}:global_stop" in (sess.blacklisted_intents or []) or \
+            self.pipeline_id in (sess.blacklisted_skills or [])
+
     def _collect_stop_skills(self, message: Message) -> List[str]:
         """OVOS-STOP-1 §4 ping-pong: ask each active skill whether it can
         stop, wait up to 0.5s (§4.1), and return the stoppable ones in
@@ -359,6 +365,8 @@ class StopService(ConfidenceMatcherPipeline):
                          (is_stop and not self._has_active_handler(message))
 
         if is_global_stop:
+            if self._global_stop_denied(sess):
+                return None
             return self._global_stop(utterance, sess)
 
         if is_stop:
@@ -403,9 +411,8 @@ class StopService(ConfidenceMatcherPipeline):
         if conf < self.config.get("min_conf", 0.5):
             return None
 
-        global_stop_denied = f"{self.pipeline_id}:global_stop" in (sess.blacklisted_intents or []) or \
-                             self.pipeline_id in (sess.blacklisted_skills or [])
-        if not global_stop_denied and self._locale.voc_match(utterance, 'global_stop', lang, exact=False):
+        if not self._global_stop_denied(sess) and \
+                self._locale.voc_match(utterance, 'global_stop', lang, exact=False):
             return self._global_stop(utterance, sess)
 
         # check if any skill can stop (§4 cascade)
@@ -418,6 +425,8 @@ class StopService(ConfidenceMatcherPipeline):
                 not self._locale.voc_match(utterance, 'global_stop', lang, exact=False):
             return None
         # no candidates at all (§4.1 step 1) -> §5 global stop
+        if self._global_stop_denied(sess):
+            return None
         return self._global_stop(utterance, sess)
 
     def shutdown(self) -> None:

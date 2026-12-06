@@ -918,6 +918,83 @@ class TestMediumGlobalStop(unittest.TestCase):
         self.assertIsNone(svc.match_low(["please stop everything"], "en-US", message))
 
 
+class TestGlobalStopDenied(unittest.TestCase):
+    """OVOS-STOP-1 6.3 and PIPELINE-1 5.3: a session that denies the global stop
+    gets no global stop Match from the plugin, on any tier. Real vocabulary."""
+
+    def setUp(self):
+        self.svc = _real_service()
+
+    def _tiers(self, utterance, skill_ids=(), blacklisted_intents=(), blacklisted_skills=()):
+        """Match types of ``match_high``, ``match_medium`` and ``match_low``."""
+        sess = Session("s")
+        for skill_id in skill_ids:
+            sess.activate_skill(skill_id)
+        sess.blacklisted_intents = list(blacklisted_intents)
+        sess.blacklisted_skills = list(blacklisted_skills)
+        message = _round_message("uid-1", sess)
+        out = []
+        for tier in (self.svc.match_high, self.svc.match_medium, self.svc.match_low):
+            match = tier([utterance], "en-US", message)
+            out.append(match.match_type if match else None)
+        return out
+
+    def _denied(self, utterance, skill_ids=(), skill_blacklist=()):
+        """Tiers for the two ways of denying the global stop: by its intent, and by the plugin id."""
+        by_intent = self._tiers(utterance, skill_ids, blacklisted_intents=[GLOBAL_STOP],
+                                blacklisted_skills=skill_blacklist)
+        by_plugin = self._tiers(utterance, skill_ids,
+                                blacklisted_skills=[StopService.pipeline_id, *skill_blacklist])
+        return by_intent, by_plugin
+
+    def test_explicit_vocabulary_without_active_skill_gives_no_match(self):
+        """Rows a, c: explicit global-stop vocabulary, no active skill."""
+        for utterance in ("stop everything", "please stop everything"):
+            with self.subTest(utterance=utterance):
+                by_intent, by_plugin = self._denied(utterance)
+                self.assertEqual(by_intent, [None, None, None])
+                self.assertEqual(by_plugin, [None, None, None])
+
+    def test_explicit_vocabulary_with_active_skill_targets_nothing_global(self):
+        """Rows b, d: explicit global-stop vocabulary, one active skill. Medium and low run the cascade."""
+        for utterance in ("stop everything", "please stop everything"):
+            with self.subTest(utterance=utterance):
+                by_intent, by_plugin = self._denied(utterance, skill_ids=["skill_a"])
+                self.assertEqual(by_intent, [None, "skill_a:stop", "skill_a:stop"])
+                self.assertEqual(by_plugin, [None, "skill_a:stop", "skill_a:stop"])
+
+    def test_generic_stop_without_active_skill_gives_no_match(self):
+        """Row e: generic stop, no active skill: no target and the global stop is denied."""
+        by_intent, by_plugin = self._denied("stop")
+        self.assertEqual(by_intent, [None, None, None])
+        self.assertEqual(by_plugin, [None, None, None])
+
+    def test_generic_stop_with_active_skill_still_targets_it(self):
+        """Row f: generic stop, one active skill: the targeted stop, as on dev."""
+        by_intent, by_plugin = self._denied("stop", skill_ids=["skill_a"])
+        self.assertEqual(by_intent, ["skill_a:stop"] * 3)
+        self.assertEqual(by_plugin, ["skill_a:stop"] * 3)
+
+    def test_explicit_vocabulary_with_blacklisted_target_gives_no_match(self):
+        """Row g: the active skill is itself blacklisted, so no target survives and the global stop is denied."""
+        by_intent, by_plugin = self._denied("please stop everything", skill_ids=["skill_a"],
+                                            skill_blacklist=["skill_a"])
+        self.assertEqual(by_intent, [None, None, None])
+        self.assertEqual(by_plugin, [None, None, None])
+
+    def test_generic_stop_with_blacklisted_target_gives_no_match(self):
+        """Row h: the active skill is blacklisted and the stop is generic: no candidate, no global stop."""
+        by_intent, by_plugin = self._denied("stop", skill_ids=["skill_a"],
+                                            skill_blacklist=["skill_a"])
+        self.assertEqual(by_intent, [None, None, None])
+        self.assertEqual(by_plugin, [None, None, None])
+
+    def test_session_without_denial_still_gets_global_stop(self):
+        """Rows a, b without a denial: the global stop on every tier."""
+        self.assertEqual(self._tiers("stop everything"), [GLOBAL_STOP] * 3)
+        self.assertEqual(self._tiers("stop everything", skill_ids=["skill_a"]), [GLOBAL_STOP] * 3)
+
+
 class TestMatchMedium(unittest.TestCase):
 
     def setUp(self):

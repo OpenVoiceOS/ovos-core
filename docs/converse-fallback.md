@@ -126,7 +126,7 @@ Controlled by `FallbackMode` from `ovos-workshop`:
 
 Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop request in priority order. Configured under `skills.stop` in `mycroft.conf`.
 
-On the medium and low tiers, an utterance that reaches `min_conf` and contains global-stop vocabulary gives the global stop. A session that blacklists the global stop intent or the stop plugin runs the cascade instead.
+On the medium and low tiers, an utterance that reaches `min_conf` and contains global-stop vocabulary gives the global stop. A session that blacklists the global stop intent (OVOS-STOP-1 section 6.3) or the stop plugin (OVOS-PIPELINE-1 section 5.3) gets no global stop from the plugin on any tier, and runs the cascade on the medium and low tiers instead.
 
 ### Audio stop in a targeted stop
 
