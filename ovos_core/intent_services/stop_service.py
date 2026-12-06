@@ -213,6 +213,9 @@ class StopService(ConfidenceMatcherPipeline):
     def handle_stop_confirmation(self, message: Message) -> None:
         """Emit the kill signals that a confirmed targeted stop owes.
 
+        The audio stop is not among them: ``_targeted_stop`` sends it before
+        the dispatch, so that the skill's spoken confirmation is not dropped.
+
         The §8 terminal is the orchestrator's (STOP-1 §4.3). The listener is
         bound once per skill_id, so a response with no ``(utterance_id,
         skill_id)`` snapshot is ignored.
@@ -238,14 +241,6 @@ class StopService(ConfidenceMatcherPipeline):
                 LOG.debug("Forcing converse timeout")
                 # force-kill any ongoing converse - see @killable_event decorator (ovos-workshop)
                 self.bus.emit(message.reply("ovos.skills.converse.force_timeout", {"skill_id": skill_id}))
-
-            # TODO - track if speech is coming from this skill! not currently tracked (ovos-audio)
-            if SessionManager.get(message).is_speaking:
-                # force-kill any ongoing TTS
-                # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the
-                # translator's MIGRATION_MAP mirrors it onto the legacy
-                # "mycroft.audio.speech.stop" ovos-audio still listens on.
-                self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
 
     def _on_utterance_handled(self, message: Message) -> None:
         """Drop the snapshots of a finished round (§9.5 end-marker).
@@ -288,6 +283,13 @@ class StopService(ConfidenceMatcherPipeline):
         if skill_id not in self._stop_listeners:
             self._stop_listeners.add(skill_id)
             self.bus.on(f"{skill_id}.stop.response", self.handle_stop_confirmation)
+        # Before the dispatch, never after: ovos-audio drops every speech
+        # request that arrived before an audio stop, the skill's spoken
+        # confirmation included. Sent whether or not speech is playing, because
+        # a request that is queued and not yet playing is dropped too.
+        # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the translator
+        # mirrors it onto the legacy "mycroft.audio.speech.stop".
+        self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
         drained = Session.deserialize(sess.serialize())
         drained.disable_response_mode(skill_id)
         drained.deactivate_skill(skill_id)
