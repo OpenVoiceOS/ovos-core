@@ -825,6 +825,21 @@ class TestBlacklistedSkillsStop(unittest.TestCase):
             match = self.svc.match_high(["stop everything"], "en-US", message)
         self.assertEqual(match.match_type, GLOBAL_STOP)
 
+    def test_global_stop_vocabulary_via_medium_ignores_blacklist(self):
+        """STOP-1 3.2 and 5.1: a phrase that contains global-stop vocabulary
+        gives the global stop through the medium tier, even when the only active skill is blacklisted."""
+        sess = self._session(["skill_a"], blacklisted=["skill_a"])
+        message = _round_message("uid-1", sess)
+        with patch.object(self.svc._locale, "voc_match",
+                          side_effect=lambda utt, voc, lang, exact: voc == "global_stop" and not exact), \
+             patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch("ovos_core.intent_services.stop_service.match_one",
+                   return_value=("stop", 0.9)), \
+             patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                   return_value=sess):
+            match = self.svc.match_medium(["please stop everything"], "en-US", message)
+        self.assertEqual(match.match_type, GLOBAL_STOP)
+
 
 class TestMatchMedium(unittest.TestCase):
 

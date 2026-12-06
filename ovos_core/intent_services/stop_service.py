@@ -44,7 +44,9 @@ class StopService(ConfidenceMatcherPipeline):
       active handler that the §4 ping-pong finds stoppable, or the most
       recent candidate when none answers (§4.1 step 5);
     - a global stop on ``<pipeline_id>:global_stop`` (§5), for the "stop
-      everything" vocabulary (§3.2) or when there is no candidate (§4.1 step 1).
+      everything" vocabulary (§3.2) or for a stop with no active handler
+      (§4.1 step 1). When the blacklist removes every candidate, the plugin
+      declines.
 
     ``Match.updated_session`` carries the session drain (§5.2/§6).
     """
@@ -381,9 +383,10 @@ class StopService(ConfidenceMatcherPipeline):
         """Low-confidence fuzzy stop match, tried last before fallback.
 
         Confidence is boosted when active skills are present. Below
-        ``min_conf`` (default 0.5), no match. Otherwise runs the §4 cascade
-        and gives a §5 global stop only when there is no
-        candidate (§4.1 step 1).
+        ``min_conf`` (default 0.5), no match. Otherwise runs the §4 cascade.
+        A §5 global stop is given for global-stop vocabulary or when there is
+        no active handler (§4.1 step 1). When the blacklist removes every
+        candidate, no Match is returned.
         """
         sess = SessionManager.get(message)
         # we call flatten in case someone is sending the old style list of tuples
@@ -406,8 +409,9 @@ class StopService(ConfidenceMatcherPipeline):
         if stoppable:
             return self._targeted_unless_blacklisted(stoppable, utterance, sess, message)
 
-        # every candidate was filtered out (§4.1): decline
-        if self._has_active_handler(message):
+        # every candidate was filtered out, and the utterance is not global-stop vocabulary (§4.1)
+        if self._has_active_handler(message) and \
+                not self._locale.voc_match(utterance, 'global_stop', lang, exact=False):
             return None
         # no candidates at all (§4.1 step 1) -> §5 global stop
         return self._global_stop(utterance, sess)
