@@ -101,7 +101,7 @@ class ClaimedFallback(unittest.TestCase):
         self._register({"result": False, "error": "ValueError('boom')"})
         self._utter()
         self.assertEqual(self.requests, [CLAIMING])
-        sounds = self._topics("mycroft.audio.play_sound")
+        sounds = self._topics("ovos.audio.play_sound")
         self.assertEqual([m.data for m in sounds],
                          [{"uri": "snd/configured-error.wav"}])
         errors = self._topics("mycroft.skill.handler.error")
@@ -116,7 +116,7 @@ class ClaimedFallback(unittest.TestCase):
         self._register({"result": False})
         self._utter()
         self.assertEqual(self.requests, [CLAIMING])
-        self.assertEqual(self._topics("mycroft.audio.play_sound"), [])
+        self.assertEqual(self._topics("ovos.audio.play_sound"), [])
         completes = self._topics("mycroft.skill.handler.complete")
         self.assertEqual([m.data for m in completes],
                          [{"handler": f"{CLAIMING}.fallback"}])
@@ -127,7 +127,7 @@ class ClaimedFallback(unittest.TestCase):
         self._register({"result": True})
         self._utter()
         self.assertEqual(self.requests, [CLAIMING])
-        self.assertEqual(self._topics("mycroft.audio.play_sound"), [])
+        self.assertEqual(self._topics("ovos.audio.play_sound"), [])
         completes = self._topics("mycroft.skill.handler.complete")
         self.assertEqual([m.data for m in completes],
                          [{"handler": f"{CLAIMING}.fallback"}])

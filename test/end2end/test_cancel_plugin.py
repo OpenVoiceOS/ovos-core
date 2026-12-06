@@ -88,7 +88,7 @@ class TestCancelIntentMidSentence(TestCase):
                 final_session=session,
                 expected_messages=[
                     message,
-                    Message("mycroft.audio.play_sound", {"uri": "snd/cancel.mp3"}),
+                    Message("ovos.audio.play_sound", {"uri": "snd/cancel.mp3"}),
                     Message(UTTERANCE_CANCELLED, {}),
                     Message(UTTERANCE_HANDLED, {}),
 
@@ -110,7 +110,7 @@ class TestCancelIntentMidSentence(TestCase):
                 source_message=message,
                 expected_messages=[
                     message,
-                    Message("mycroft.audio.play_sound", {"uri": "snd/cancel.mp3"}),
+                    Message("ovos.audio.play_sound", {"uri": "snd/cancel.mp3"}),
                     Message(UTTERANCE_CANCELLED, {}),
                     Message(UTTERANCE_HANDLED, {}),
 

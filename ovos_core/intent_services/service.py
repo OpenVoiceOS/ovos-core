@@ -820,7 +820,7 @@ class IntentService:
         LOG.info(f"utterance canceled, cancel_word:{message.context.get('cancel_word')}")
         sound = Configuration().get('sounds', {}).get('cancel', "snd/cancel.mp3")
         # NOTE: message.reply to ensure correct message destination
-        self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
+        self.bus.emit(message.reply(SpecMessage.AUDIO_PLAY_SOUND, {"uri": sound}))
         # TRANSFORM-1 §8.2: carry cancel_reason and cancel_by from the §8.1 signal
         cancel_data = {}
         if message.context.get("cancel_reason") is not None:
@@ -1019,7 +1019,7 @@ class IntentService:
         """
         sound = Configuration().get('sounds', {}).get('error', "snd/error.mp3")
         # NOTE: message.reply to ensure correct message destination
-        self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
+        self.bus.emit(message.reply(SpecMessage.AUDIO_PLAY_SOUND, {"uri": sound}))
         self.bus.emit(message.reply(SpecMessage.INTENT_UNMATCHED, message.data))
         self.bus.emit(message.reply(SpecMessage.UTTERANCE_HANDLED))
 

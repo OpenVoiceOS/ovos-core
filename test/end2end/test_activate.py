@@ -297,7 +297,7 @@ class TestDeactivate(TestCase):
                 # ever broadcasting -- so nothing else in the pipeline
                 # matches this utterance either.
                 message2,
-                Message("mycroft.audio.play_sound", data={"uri": "snd/error.mp3"}),
+                Message("ovos.audio.play_sound", data={"uri": "snd/error.mp3"}),
                 Message(SpecMessage.INTENT_UNMATCHED),
                 Message(SpecMessage.UTTERANCE_HANDLED),
             ]

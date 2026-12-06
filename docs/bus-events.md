@@ -3,7 +3,7 @@
 covers: each bus message that ovos-core sends or handles
 source: ovos_core/intent_services/service.py, ovos_core/skill_manager.py, ovos_core/skill_installer.py
 generated: no
-verify: python3 docs/check_page.py docs/bus-events.md dig_for_message gui.page.show recognizer_loop:utterance skillmanager.rescan.response
+verify: python3 docs/check_page.py docs/bus-events.md dig_for_message gui.page.show recognizer_loop:utterance skillmanager.rescan.response ovos.audio.play_sound mycroft.audio.play_sound
 see: performance-metrics.md
 -->
 
@@ -105,7 +105,7 @@ All events use the OVOS `Message` format: `{type, data, context}`.
 
 | Event | Direction | Description |
 |---|---|---|
-| `mycroft.audio.play_sound` | core → audio | Play a sound file by URI |
+| `ovos.audio.play_sound` | core → audio | Play a sound file by URI |
 
 ## Skill Activation (per-skill)
 
@@ -129,8 +129,8 @@ Every reply message carries the current `Session` serialised under `context.sess
 This event is produced by **`ovos-dinkum-listener`** at the end of the STT pipeline. Its `data` contains `utterances` (list) and its `context` carries `stt_lang`, `session`, and any listener-level transformer additions. See:
 → [`ovos-dinkum-listener/docs/voice-loop.md`](https://github.com/OpenVoiceOS/ovos-dinkum-listener/blob/dev/docs/voice-loop.md)
 
-### `mycroft.audio.play_sound`: downstream consumer
-Consumed by **`ovos-audio`**. The `uri` field can be a file path or URL. See:
+### `ovos.audio.play_sound`: downstream consumer
+Consumed by **`ovos-audio`**, which also handles the legacy spelling `mycroft.audio.play_sound`. The `uri` field can be a file path or URL. See:
 → [`ovos-audio/docs/audio-service.md`](https://github.com/OpenVoiceOS/ovos-audio/blob/dev/docs/audio-service.md)
 
 ### Connectivity events: upstream source

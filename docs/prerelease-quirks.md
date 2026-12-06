@@ -3,7 +3,7 @@
 covers: the behaviours of a dev alpha that differ from the last stable release, and what to do about each one
 source: ovos_core/intent_services/stop_service_legacy.py, ovos_core/skill_installer.py:FAILURE_DETAIL_CHARS, ovos_core/skill_manager.py:PLUGIN_SKILL_RETRY_MAX_SECONDS
 generated: no
-verify: python3 docs/check_page.py docs/prerelease-quirks.md && grep -q 'FAILURE_DETAIL_CHARS = 2000' ovos_core/skill_installer.py && { grep -v '^verify:' docs/prerelease-quirks.md | grep -qF 'last 2000 characters'; } && grep -q 'PLUGIN_SKILL_RETRY_MAX_SECONDS = 15 \* 60' ovos_core/skill_manager.py && { grep -v '^verify:' docs/prerelease-quirks.md | grep -qF 'maximum of 15 minutes'; }
+verify: python3 docs/check_page.py docs/prerelease-quirks.md ovos.audio.play_sound mycroft.audio.play_sound && grep -q 'FAILURE_DETAIL_CHARS = 2000' ovos_core/skill_installer.py && { grep -v '^verify:' docs/prerelease-quirks.md | grep -qF 'last 2000 characters'; } && grep -q 'PLUGIN_SKILL_RETRY_MAX_SECONDS = 15 \* 60' ovos_core/skill_manager.py && { grep -v '^verify:' docs/prerelease-quirks.md | grep -qF 'maximum of 15 minutes'; }
 see: index.md
 -->
 
@@ -14,6 +14,12 @@ This page lists the behaviours of a `dev` alpha that differ from the last stable
 The stop pipeline sends a targeted stop on `<skill_id>:stop` and a global stop on `<pipeline_id>:global_stop`. Neither message activates a skill.
 
 A listener that waits for `mycroft.stop` or `<skill_id>.stop` still gets them. `_LegacyStopBridge` in `ovos_core/intent_services/stop_service_legacy.py` sends them again on those topics when the stop handler starts. Move a listener to the spec topics: the bridge is a compatibility layer.
+
+## Sounds
+
+The cancel sound, the error sound and the installer sounds go out on `ovos.audio.play_sound`. The last stable release sent `mycroft.audio.play_sound`.
+
+With the default bus settings the bus client also sends the legacy topic, so a listener on either name gets the sound one time. With `OVOS_BUS_EMIT_LEGACY=0` only the spec topic goes out, and a listener on the legacy name gets nothing: bind `ovos.audio.play_sound`.
 
 ## Pipeline
 

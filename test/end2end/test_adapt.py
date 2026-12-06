@@ -177,7 +177,7 @@ class TestAdaptIntent(TestCase):
                 final_session=session,
                 expected_messages=[
                     message,
-                    Message("mycroft.audio.play_sound", {"uri": "snd/error.mp3"}),
+                    Message("ovos.audio.play_sound", {"uri": "snd/error.mp3"}),
                     Message(INTENT_UNMATCHED, {}),
                     Message(UTTERANCE_HANDLED, {})
                 ]
@@ -216,7 +216,7 @@ class TestAdaptIntent(TestCase):
                 final_session=session,
                 expected_messages=[
                     message,
-                    Message("mycroft.audio.play_sound", {"uri": "snd/error.mp3"}),
+                    Message("ovos.audio.play_sound", {"uri": "snd/error.mp3"}),
                     Message(INTENT_UNMATCHED, {}),
                     Message(UTTERANCE_HANDLED, {})
                 ]
@@ -254,7 +254,7 @@ class TestAdaptIntent(TestCase):
                 source_message=message,
                 expected_messages=[
                     message,
-                    Message("mycroft.audio.play_sound", {"uri": "snd/error.mp3"}),
+                    Message("ovos.audio.play_sound", {"uri": "snd/error.mp3"}),
                     Message(INTENT_UNMATCHED, {}),
                     Message(UTTERANCE_HANDLED, {})
                 ]

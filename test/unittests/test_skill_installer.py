@@ -71,7 +71,7 @@ def test_play_error_sound(skills_store):
     assert skills_store.bus.message_data[-1] == {
         "uri": "snd/error.mp3"
     }
-    assert skills_store.bus.message_types[-1] == "mycroft.audio.play_sound"
+    assert skills_store.bus.message_types[-1] == "ovos.audio.play_sound"
 
 
 @pytest.mark.parametrize("skills_store", [{"sounds": {"pip_error": "snd/custom_error.mp3"}}], indirect=True)
@@ -80,7 +80,7 @@ def test_play_error_sound_custom(skills_store):
     assert skills_store.bus.message_data[-1] == {
         "uri": "snd/custom_error.mp3"
     }
-    assert skills_store.bus.message_types[-1] == "mycroft.audio.play_sound"
+    assert skills_store.bus.message_types[-1] == "ovos.audio.play_sound"
 
 
 def test_play_success_sound(skills_store):
@@ -88,7 +88,7 @@ def test_play_success_sound(skills_store):
     assert skills_store.bus.message_data[-1] == {
         "uri": "snd/acknowledge.mp3"
     }
-    assert skills_store.bus.message_types[-1] == "mycroft.audio.play_sound"
+    assert skills_store.bus.message_types[-1] == "ovos.audio.play_sound"
 
 
 @pytest.mark.parametrize("skills_store", [{"sounds": {"pip_success": "snd/custom_success.mp3"}}], indirect=True)
@@ -97,7 +97,7 @@ def test_play_success_sound_custom(skills_store):
     assert skills_store.bus.message_data[-1] == {
         "uri": "snd/custom_success.mp3"
     }
-    assert skills_store.bus.message_types[-1] == "mycroft.audio.play_sound"
+    assert skills_store.bus.message_types[-1] == "ovos.audio.play_sound"
 
 
 def test_pip_install_no_packages(skills_store):

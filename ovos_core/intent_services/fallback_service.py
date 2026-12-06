@@ -26,7 +26,7 @@ from ovos_config import Configuration
 from ovos_plugin_manager.templates.pipeline import ConfidenceMatcherPipeline, IntentHandlerMatch
 from ovos_utils import flatten_list
 from ovos_utils.fakebus import FakeBus
-from ovos_spec_tools import standardize_lang
+from ovos_spec_tools import standardize_lang, SpecMessage
 from ovos_utils.log import LOG
 from ovos_workshop.permissions import FallbackMode
 
@@ -97,7 +97,7 @@ class FallbackService(ConfidenceMatcherPipeline):
                 lifecycle.complete()
                 return
             sound = Configuration().get('sounds', {}).get('error', "snd/error.mp3")
-            self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
+            self.bus.emit(message.reply(SpecMessage.AUDIO_PLAY_SOUND, {"uri": sound}))
             lifecycle.error(RuntimeError(error))
 
         self.bus.on(f"ovos.skills.fallback.{skill_id}.start", _on_start)
