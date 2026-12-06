@@ -126,7 +126,7 @@ Controlled by `FallbackMode` from `ovos-workshop`:
 
 Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop request in priority order. Configured under `skills.stop` in `mycroft.conf`.
 
-An utterance that contains global-stop vocabulary gives the global stop on the medium tier also (OVOS-STOP-1 section 3.2).
+On the medium and low tiers, an utterance that reaches `min_conf` and contains global-stop vocabulary gives the global stop. A session that blacklists the global stop intent or the stop plugin runs the cascade instead.
 
 ### Audio stop in a targeted stop
 
@@ -134,7 +134,7 @@ A targeted stop sends one `ovos.audio.stop` before the `<skill_id>:stop` dispatc
 
 OVOS-AUDIO-1 section 6 says: "When the audio output service receives a stop signal, it: 1. **clears** the scheduled playback queue of all pending items; 2. **terminates** any in-progress scheduled playback". The audio service therefore drops the speech it holds when the stop arrives. Core sends no `ovos.audio.stop` after the dispatch, or the spoken confirmation of the skill would be dropped. A global stop sends the one `ovos.stop` broadcast and no `ovos.audio.stop`.
 
-Two cases send no audio stop. A read-only probe (`intent.service.intent.get`) builds the match but dispatches nothing, and its message carries no `utterance_id`. For an utterance without global-stop vocabulary, when each active skill is in `blacklisted_skills`, the stop plugin declines (OVOS-STOP-1 section 4.1), so nothing is dispatched. A skill whose `<skill_id>:stop` is in the session `blacklisted_intents` is not a stop candidate (OVOS-STOP-1 section 6.3), so the stop plugin declines when no other candidate survives (OVOS-STOP-1 section 4.1), and the next surviving skill in recency order is the target otherwise.
+Two cases send no audio stop. A read-only probe (`intent.service.intent.get`) builds the match but dispatches nothing, and its message carries no `utterance_id`. For an utterance without global-stop vocabulary, when each active skill is in `blacklisted_skills`, the stop plugin declines (OVOS-STOP-1 section 4.1), so nothing is dispatched. For an utterance without global-stop vocabulary, a skill whose `<skill_id>:stop` is in the session `blacklisted_intents` is not a stop candidate (OVOS-STOP-1 section 6.3), so the stop plugin declines when no other candidate survives (OVOS-STOP-1 section 4.1), and the next surviving skill in recency order is the target otherwise.
 
 | Step | Message |
 |---|---|

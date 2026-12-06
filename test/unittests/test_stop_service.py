@@ -610,6 +610,7 @@ class TestMatchLow(unittest.TestCase):
         """Active skills add 0.1 to the confidence score."""
         self.svc.config = {"min_conf": 0.5}
         with patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch.object(self.svc._locale, "voc_match", return_value=False), \
              patch("ovos_core.intent_services.stop_service.match_one",
                    return_value=("stop", 0.45)), \
              patch.object(StopService, "get_active_skills", return_value=["skill_a"]), \
@@ -625,6 +626,7 @@ class TestMatchLow(unittest.TestCase):
         """A confident match with a stoppable skill → skill stop."""
         self.svc.config = {"min_conf": 0.5}
         with patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch.object(self.svc._locale, "voc_match", return_value=False), \
              patch("ovos_core.intent_services.stop_service.match_one",
                    return_value=("stop", 0.8)), \
              patch.object(StopService, "get_active_skills", return_value=["skill_a"]), \
@@ -841,49 +843,79 @@ class TestBlacklistedSkillsStop(unittest.TestCase):
         self.assertEqual(match.match_type, GLOBAL_STOP)
 
 
+def _real_service(config=None) -> StopService:
+    """A StopService with the shipped stop vocabulary (no voc_match mock)."""
+    return StopService(bus=FakeBus(), config=config or {})
+
+
 class TestMediumGlobalStop(unittest.TestCase):
-    """OVOS-STOP-1 §3.2 and §5.1: an utterance with global-stop vocabulary gives
-    the global stop on the medium tier, without the §4 cascade."""
+    """OVOS-STOP-1 §3.2 and §5.1, through the real vocabulary: global-stop
+    vocabulary above ``min_conf`` gives the global stop on the medium and low
+    tiers, unless the session blacklists the global stop or the plugin."""
 
     def setUp(self):
-        self.svc = _make_service()
-        self.svc.bus.emit = MagicMock()
+        self.svc = _real_service()
 
-    def _medium(self, utterance, skill_ids, voc_side_effect):
+    def _session(self, skill_ids=(), blacklisted_intents=(), blacklisted_skills=()):
         sess = Session("s")
         for skill_id in skill_ids:
             sess.activate_skill(skill_id)
-        message = _round_message("uid-1", sess)
-        with patch.object(self.svc._locale, "voc_match", side_effect=voc_side_effect), \
-             patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
-             patch("ovos_core.intent_services.stop_service.match_one",
-                   return_value=("stop", 0.9)), \
-             patch("ovos_core.intent_services.stop_service.SessionManager.get",
-                   return_value=sess):
-            return self.svc.match_medium([utterance], "en-US", message)
+        sess.blacklisted_intents = list(blacklisted_intents)
+        sess.blacklisted_skills = list(blacklisted_skills)
+        return sess
 
-    def _emitted_types(self):
-        return [c.args[0].msg_type for c in self.svc.bus.emit.call_args_list]
+    def _tiers(self, utterance, lang="en-US", **session_kwargs):
+        """Match types of ``match_medium`` and ``match_low`` for ``utterance``."""
+        sess = self._session(**session_kwargs)
+        message = _round_message("uid-1", sess)
+        out = []
+        for tier in (self.svc.match_medium, self.svc.match_low):
+            match = tier([utterance], lang, message)
+            out.append(match.match_type if match else None)
+        return out
 
     def test_global_stop_vocabulary_with_one_active_skill_is_global(self):
-        """STOP-1 5.1: the global stop, not a targeted stop of the one active skill, and no dispatch-time emit."""
-        match = self._medium("please stop everything", ["skill_a"],
-                             lambda utt, voc, lang, exact: voc in ("stop", "global_stop") and not exact)
-        self.assertEqual(match.match_type, GLOBAL_STOP)
-        self.assertEqual(self._emitted_types(), [])
+        """STOP-1 5.1: the global stop, not a targeted stop of the active skill."""
+        self.assertEqual(self._tiers("please stop everything", skill_ids=["skill_a"]),
+                         [GLOBAL_STOP, GLOBAL_STOP])
 
     def test_global_stop_vocabulary_with_two_active_skills_is_global(self):
         """STOP-1 5.1: the global stop does not depend on the number of active skills."""
-        match = self._medium("please stop everything", ["skill_a", "skill_b"],
-                             lambda utt, voc, lang, exact: voc in ("stop", "global_stop") and not exact)
-        self.assertEqual(match.match_type, GLOBAL_STOP)
-        self.assertEqual(self._emitted_types(), [])
+        self.assertEqual(self._tiers("please stop everything", skill_ids=["skill_a", "skill_b"]),
+                         [GLOBAL_STOP, GLOBAL_STOP])
 
-    def test_ordinary_stop_vocabulary_still_targets_the_active_skill(self):
-        """STOP-1 4.1: ordinary stop vocabulary without global-stop vocabulary runs the cascade as before."""
-        match = self._medium("please stop the music now", ["skill_a"],
-                             lambda utt, voc, lang, exact: voc == "stop" and not exact)
-        self.assertEqual(match.match_type, "skill_a:stop")
+    def test_ordinary_stop_vocabulary_targets_the_active_skill(self):
+        """STOP-1 4.1: ordinary stop vocabulary runs the cascade as before."""
+        self.assertEqual(self._tiers("please stop the music now", skill_ids=["skill_a"]),
+                         ["skill_a:stop", "skill_a:stop"])
+
+    def test_global_stop_phrase_below_min_conf_is_none(self):
+        """STOP-1 4.1: an utterance that holds global-stop vocabulary but scores below min_conf gives no Match."""
+        for utterance, lang in [("cancel all my alarms", "en-US"),
+                                ("remind me to finish all my homework", "en-US"),
+                                ("tell me how to end all wars", "en-US"),
+                                ("is er genoeg melk in de koelkast", "nl-NL")]:
+            with self.subTest(utterance=utterance):
+                self.assertEqual(self._tiers(utterance, lang=lang), [None, None])
+
+    def test_blacklisted_global_stop_intent_runs_the_cascade(self):
+        """STOP-1 6.3: a session that blacklists the global stop intent gets the targeted stop."""
+        self.assertEqual(self._tiers("please stop everything", skill_ids=["skill_a"],
+                                     blacklisted_intents=[GLOBAL_STOP]),
+                         ["skill_a:stop", "skill_a:stop"])
+
+    def test_blacklisted_plugin_runs_the_cascade(self):
+        """STOP-1 6.3: a session that blacklists the stop plugin gets the targeted stop."""
+        self.assertEqual(self._tiers("please stop everything", skill_ids=["skill_a"],
+                                     blacklisted_skills=[StopService.pipeline_id]),
+                         ["skill_a:stop", "skill_a:stop"])
+
+    def test_min_conf_is_respected(self):
+        """min_conf gates the global stop on both tiers: at 1.0, no utterance reaches it."""
+        svc = _real_service(config={"min_conf": 1.0})
+        message = _round_message("uid-1", self._session())
+        self.assertIsNone(svc.match_medium(["please stop everything"], "en-US", message))
+        self.assertIsNone(svc.match_low(["please stop everything"], "en-US", message))
 
 
 class TestMatchMedium(unittest.TestCase):
@@ -898,13 +930,13 @@ class TestMatchMedium(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_stop_voc_match_delegates_to_match_low(self):
-        with patch.object(self.svc._locale, "voc_match", side_effect=lambda utt, voc, lang, exact: voc == "stop"), \
+        with patch.object(self.svc._locale, "voc_match", return_value=True), \
              patch.object(self.svc, "match_low", return_value="LOW_RESULT") as mock_low:
             result = self.svc.match_medium(["stop"], "en-US", Message("test"))
         self.assertEqual(result, "LOW_RESULT")
         mock_low.assert_called_once()
 
-    def test_global_stop_voc_gives_global_stop_without_match_low(self):
+    def test_global_stop_voc_delegates_to_match_low(self):
         def voc_match_side_effect(utt, voc, lang, exact):
             return voc == "global_stop"
 
@@ -912,20 +944,20 @@ class TestMatchMedium(unittest.TestCase):
              patch.object(StopService, "get_active_skills", return_value=[]), \
              patch.object(self.svc, "match_low", return_value="LOW_RESULT") as mock_low:
             result = self.svc.match_medium(["stop everything"], "en-US", Message("test"))
-        self.assertEqual(result.match_type, GLOBAL_STOP)
-        mock_low.assert_not_called()
+        self.assertEqual(result, "LOW_RESULT")
+        mock_low.assert_called_once()
 
     def test_global_stop_voc_without_stop_voc_still_matches(self):
-        """A 'global_stop' utterance with no 'stop' vocab match still gives
-        the global stop (§3.2), without reaching match_low."""
+        """A 'global_stop' utterance with no 'stop' vocab match must still
+        reach match_low (the dead is_stop-guarded branch never applied)."""
         def voc_match_side_effect(utt, voc, lang, exact):
             return voc == "global_stop"
 
         with patch.object(self.svc._locale, "voc_match", side_effect=voc_match_side_effect), \
              patch.object(self.svc, "match_low", return_value="LOW_RESULT") as mock_low:
             result = self.svc.match_medium(["global_stop_only"], "en-US", Message("test"))
-        self.assertEqual(result.match_type, GLOBAL_STOP)
-        mock_low.assert_not_called()
+        self.assertEqual(result, "LOW_RESULT")
+        mock_low.assert_called_once()
 
 
 class TestGetActiveSkills(unittest.TestCase):
@@ -1979,6 +2011,7 @@ class TestRecencyFallbackWithoutPong(unittest.TestCase):
         self.svc.config = {"min_conf": 0.5}
         a, b = self._patches()
         with patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch.object(self.svc._locale, "voc_match", return_value=False), \
              patch("ovos_core.intent_services.stop_service.match_one",
                    return_value=("stop", 0.8)), a, b:
             result = self.svc.match_low(["stop"], "en-US", _round_message("u1"))
