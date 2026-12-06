@@ -32,6 +32,10 @@ _BARE_NAME = re.compile(r"[A-Z0-9](?:[A-Z0-9._-]*[A-Z0-9])?", re.IGNORECASE)
 #: seconds before an HTTP call to the constraints host gives up
 REQUEST_TIMEOUT = 10
 
+#: packages the bus API never uninstalls, whatever the constraints file lists
+PROTECTED_FLOOR = ("ovos-core", "ovos-utils", "ovos-plugin-manager",
+                   "ovos-config", "ovos-bus-client", "ovos-workshop")
+
 #: how much of the installer's output a ``.failed`` reply carries in ``detail``
 FAILURE_DETAIL_CHARS = 2000
 
@@ -264,6 +268,8 @@ class SkillsStore:
         line = _strip_requirement_comment(line)
         if not line or line.startswith("-"):
             return True
+        # pip-compile hashes: "pkg==1.0 --hash=sha256:..." and a trailing backslash
+        line = re.split(r"\s--hash", line.rstrip("\\"), maxsplit=1)[0].strip()
         try:
             Requirement(line)
             return True
@@ -384,13 +390,12 @@ class SkillsStore:
                 LOG.error(f'Remote constraints file not accessible: {response.status_code}')
                 self.play_error_sound()
                 return False
-            cpkgs = response.text.split("\n")
+            cpkgs = response.text.lstrip("\ufeff").split("\n")
         elif exists(constraints):
-            with open(constraints) as f:
+            with open(constraints, encoding="utf-8-sig") as f:
                 cpkgs = f.read().split("\n")
         else:
-            cpkgs = ["ovos-core", "ovos-utils", "ovos-plugin-manager",
-                     "ovos-config", "ovos-bus-client", "ovos-workshop"]
+            cpkgs = list(PROTECTED_FLOOR)
 
         # pip/uv read each entry as a requirement, not a name: "ovos-core>=0",
         # "ovos-core[extra]", "ovos-core @ <url>", a wheel path or an option
@@ -446,12 +451,13 @@ class SkillsStore:
             self.play_error_sound()
             return False
 
-        protected = {name for name in (self._constrained_name(p) for p in cpkgs) if name}
-        if not protected:
+        listed = {name for name in (self._constrained_name(p) for p in cpkgs) if name}
+        if not listed:
             LOG.error('constraints file has no requirement line, so no package '
                       'is protected, refusing')
             self.play_error_sound()
             return False
+        protected = listed | set(PROTECTED_FLOOR)
 
         norm_packages = [canonicalize_name(p) for p in packages]
 
