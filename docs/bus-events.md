@@ -105,7 +105,7 @@ All events use the OVOS `Message` format: `{type, data, context}`.
 
 | Event | Direction | Description |
 |---|---|---|
-| `mycroft.audio.play_sound` | core → audio | Play a sound file by URI |
+| `ovos.audio.play_sound` | core → audio | Play a sound file by URI |
 
 ## Skill Activation (per-skill)
 

@@ -236,7 +236,7 @@ class TestConverse(TestCase):
                 Message("skill.converse.pong",
                         data={"can_handle": False, "skill_id": self.skill_id},
                         context={"skill_id": self.skill_id}),
-                Message("mycroft.audio.play_sound", data={"uri": "snd/error.mp3"}),
+                Message("ovos.audio.play_sound", data={"uri": "snd/error.mp3"}),
                 Message(INTENT_UNMATCHED),
                 Message(UTTERANCE_HANDLED)
             ]

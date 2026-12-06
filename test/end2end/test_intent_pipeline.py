@@ -309,7 +309,7 @@ class TestIntentPipelineRouting(TestCase):
             final_session=session,
             expected_messages=[
                 message,
-                Message("mycroft.audio.play_sound", {"uri": "snd/error.mp3"}),
+                Message("ovos.audio.play_sound", {"uri": "snd/error.mp3"}),
                 Message(INTENT_UNMATCHED, {}),
                 Message(SpecMessage.UTTERANCE_HANDLED, {}),
             ],
@@ -344,7 +344,7 @@ class TestIntentPipelineRouting(TestCase):
             final_session=session,
             expected_messages=[
                 message,
-                Message("mycroft.audio.play_sound", {"uri": "snd/error.mp3"}),
+                Message("ovos.audio.play_sound", {"uri": "snd/error.mp3"}),
                 Message(INTENT_UNMATCHED, {}),
                 Message(SpecMessage.UTTERANCE_HANDLED, {}),
             ],

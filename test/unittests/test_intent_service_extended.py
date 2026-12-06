@@ -1031,7 +1031,7 @@ class TestSendCompleteIntentFailure(unittest.TestCase):
                    return_value={"sounds": {"error": "snd/error.mp3"}}):
             svc.send_complete_intent_failure(msg)
         types = [m.msg_type for m in emitted]
-        self.assertIn("mycroft.audio.play_sound", types)
+        self.assertIn("ovos.audio.play_sound", types)
         self.assertIn("ovos.intent.unmatched", types)
         self.assertIn("ovos.utterance.handled", types)
         self.assertNotIn("complete_intent_failure", types)
@@ -1045,7 +1045,7 @@ class TestSendCompleteIntentFailure(unittest.TestCase):
         with patch("ovos_core.intent_services.service.Configuration",
                    return_value={"sounds": {"error": "custom/error.wav"}}):
             svc.send_complete_intent_failure(msg)
-        sound_msg = next(m for m in emitted if m.msg_type == "mycroft.audio.play_sound")
+        sound_msg = next(m for m in emitted if m.msg_type == "ovos.audio.play_sound")
         self.assertEqual(sound_msg.data["uri"], "custom/error.wav")
 
 
@@ -1068,7 +1068,7 @@ class TestSendCancelEvent(unittest.TestCase):
         types = [m.msg_type for m in emitted]
         self.assertIn("ovos.utterance.cancelled", types)
         self.assertIn("ovos.utterance.handled", types)
-        self.assertIn("mycroft.audio.play_sound", types)
+        self.assertIn("ovos.audio.play_sound", types)
 
     def test_cancelled_event_carries_cancel_reason_and_cancel_by(self):
         """OVOS-TRANSFORM-1 §8.2: ovos.utterance.cancelled surfaces the
