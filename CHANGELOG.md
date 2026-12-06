@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.17a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.17a1) (2026-12-06)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.16a1...3.7.17a1)
+
+**Closed issues:**
+
+- stop: a phrase with global-stop vocabulary gives a targeted stop when a skill is active [\#1089](https://github.com/OpenVoiceOS/ovos-core/issues/1089)
+
+**Merged pull requests:**
+
+- fix: global-stop vocabulary gives the global stop after the min\_conf gate [\#1091](https://github.com/OpenVoiceOS/ovos-core/pull/1091) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.16a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.16a1) (2026-12-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.15a1...3.7.16a1)
@@ -283,10 +295,6 @@
 
 - A pip upgrade of a loaded plugin skill leaves the old code and intent files running [\#990](https://github.com/OpenVoiceOS/ovos-core/issues/990)
 
-**Merged pull requests:**
-
-- fix: scope the fallback registry by session \(OVOS-FALLBACK-1 3.4, 10\) [\#987](https://github.com/OpenVoiceOS/ovos-core/pull/987) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.7.0a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.0a2) (2026-09-25)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.0a1...3.7.0a2)
@@ -336,10 +344,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.6a3...3.6.0a1)
 
-**Merged pull requests:**
-
-- fix: raise ovoscope test-extra floor to 1.8.2a1 [\#985](https://github.com/OpenVoiceOS/ovos-core/pull/985) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.5.6a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.6a3) (2026-09-16)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.6a2...3.5.6a3)
@@ -347,10 +351,6 @@
 ## [3.5.6a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.6a2) (2026-09-16)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.6a1...3.5.6a2)
-
-**Merged pull requests:**
-
-- test: cover StopService real locale matching [\#986](https://github.com/OpenVoiceOS/ovos-core/pull/986) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.5.6a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.6a1) (2026-09-13)
 
