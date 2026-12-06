@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.15a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.15a1) (2026-12-06)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.14a1...3.7.15a1)
+
+**Merged pull requests:**
+
+- fix: accept ovos-number-parser 1.x [\#1086](https://github.com/OpenVoiceOS/ovos-core/pull/1086) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.14a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.14a1) (2026-12-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.13a1...3.7.14a1)
