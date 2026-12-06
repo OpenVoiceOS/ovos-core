@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.14a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.14a1) (2026-12-06)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.13a1...3.7.14a1)
+
+**Merged pull requests:**
+
+- fix: send the audio stop before the skill is asked to stop [\#1083](https://github.com/OpenVoiceOS/ovos-core/pull/1083) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.13a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.13a1) (2026-12-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.12a2...3.7.13a1)
@@ -340,7 +348,6 @@
 **Merged pull requests:**
 
 - fix: an unknown pipeline matcher warns once, not an error per utterance [\#993](https://github.com/OpenVoiceOS/ovos-core/pull/993) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- fix: unload plugin skills whose package was uninstalled [\#978](https://github.com/OpenVoiceOS/ovos-core/pull/978) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [3.5.4a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.4a2) (2026-09-11)
 
@@ -349,7 +356,6 @@
 **Merged pull requests:**
 
 - revert: drop ovos.skills.fallback.list; the fallback registry is not served on the bus [\#988](https://github.com/OpenVoiceOS/ovos-core/pull/988) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- fix: include the installer's error output in the failure reply [\#979](https://github.com/OpenVoiceOS/ovos-core/pull/979) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [3.5.4a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.4a1) (2026-09-10)
 
@@ -497,15 +503,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
-
-## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
 
 ## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+
+## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
