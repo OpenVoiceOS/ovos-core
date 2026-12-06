@@ -710,14 +710,37 @@ class TestHandleStopConfirmationExtra(unittest.TestCase):
         self.assertEqual(match.match_type, "skill_a:stop")
         self.assertEqual(self._audio_stops(svc), [])
 
-    def test_blacklisted_stop_intent_is_not_a_candidate(self):
+    def _blacklisted_stop_service(self, active, blacklisted):
         svc = _make_service()
+        svc.bus.emit = MagicMock()
         sess = Session("s")
-        sess.activate_skill("skill_a")
-        sess.activate_skill("skill_b")
-        sess.blacklisted_intents = ["skill_a:stop"]
-        with patch("ovos_core.intent_services.stop_service.SessionManager.get", return_value=sess):
-            self.assertEqual(svc._stop_candidates(_round_message("uid-1", sess)), ["skill_b"])
+        for skill_id in active:
+            sess.activate_skill(skill_id)
+        sess.blacklisted_intents = blacklisted
+        patches = (patch.object(svc, "_stop_candidates", return_value=active),
+                   patch.object(svc, "_collect_stop_skills", return_value=active),
+                   patch.object(svc._locale, "voc_match",
+                                side_effect=lambda utt, voc, lang, exact=False: voc == "stop"),
+                   patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                         return_value=sess))
+        return svc, sess, patches
+
+    def test_blacklisted_stop_intent_only_candidate_returns_none(self):
+        """STOP-1 4.1: "If no candidate survives the filter at step 4 or step 5, `match` MUST return `None`"."""
+        svc, sess, patches = self._blacklisted_stop_service(["skill_a"], ["skill_a:stop"])
+        message = _round_message("uid-1", sess)
+        with patches[0], patches[1], patches[2], patches[3]:
+            self.assertIsNone(svc.match_high(["stop"], "en-US", message))
+        self.assertEqual(self._audio_stops(svc), [])
+
+    def test_blacklisted_stop_intent_skips_to_next_recent_skill(self):
+        """STOP-1 6.3: a blacklisted target is kept "out of the recency selection"; the next surviving skill is the target."""
+        svc, sess, patches = self._blacklisted_stop_service(["skill_b", "skill_a"], ["skill_b:stop"])
+        message = _round_message("uid-1", sess)
+        with patches[0], patches[1], patches[2], patches[3]:
+            match = svc.match_high(["stop"], "en-US", message)
+        self.assertEqual(match.match_type, "skill_a:stop")
+        self.assertEqual(match.skill_id, "skill_a")
 
     def test_stop_confirmation_sends_no_audio_stop(self):
         """The confirmation follows the skill's spoken reply, which an audio stop would drop."""

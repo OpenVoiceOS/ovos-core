@@ -109,18 +109,15 @@ class StopService(ConfidenceMatcherPipeline):
         """OVOS-STOP-1 §4.1 stop candidates: the ``response_mode`` holder first,
         then ``active_handlers`` by recency.
 
-        Blacklisted skills, skills whose ``<skill_id>:stop`` is blacklisted (§6.3)
-        and this plugin's own ``pipeline_id`` are left out.
+        Blacklisted skills (§6.3) and this plugin's own ``pipeline_id`` are left out.
         """
         sess = SessionManager.get(message)
         blacklisted = sess.blacklisted_skills or []
-        blacklisted_intents = sess.blacklisted_intents or []
         candidates: List[str] = []
         holder = self.get_response_mode_holder(message)
         for skill_id in [holder] + self.get_active_skills(message):
             if skill_id and skill_id not in candidates \
                     and skill_id not in blacklisted \
-                    and f"{skill_id}:stop" not in blacklisted_intents \
                     and skill_id != self.pipeline_id:
                 candidates.append(skill_id)
         return candidates
@@ -258,6 +255,17 @@ class StopService(ConfidenceMatcherPipeline):
         for key in [k for k in self._pre_drain if k[0] == utt_id]:
             self._pre_drain.pop(key, None)
 
+    def _targeted_unless_blacklisted(self, stoppable: List[str], utterance: str,
+                                     sess: Session, message: Message) -> Optional[IntentHandlerMatch]:
+        """Targeted stop for the first ``stoppable`` skill (recency order) whose
+        ``<skill_id>:stop`` is not in ``blacklisted_intents`` (§6.3); ``None``
+        when none survives (§4.1)."""
+        blacklisted = sess.blacklisted_intents or []
+        for skill_id in stoppable:
+            if f"{skill_id}:stop" not in blacklisted:
+                return self._targeted_stop(skill_id, utterance, sess, message)
+        return None
+
     def _targeted_stop(self, skill_id: str, utterance: str,
                        sess: Session, message: Message) -> IntentHandlerMatch:
         """Build the OVOS-STOP-1 §2 targeted ``<skill_id>:stop`` Match.
@@ -346,9 +354,8 @@ class StopService(ConfidenceMatcherPipeline):
 
         if is_stop:
             # check if any skill can stop (§4 cascade)
-            candidates = self._collect_stop_skills(message)
-            if candidates:
-                return self._targeted_stop(candidates[0], utterance, sess, message)
+            return self._targeted_unless_blacklisted(
+                self._collect_stop_skills(message), utterance, sess, message)
 
         return None
 
@@ -388,9 +395,9 @@ class StopService(ConfidenceMatcherPipeline):
             return None
 
         # check if any skill can stop (§4 cascade)
-        candidates = self._collect_stop_skills(message)
-        if candidates:
-            return self._targeted_stop(candidates[0], utterance, sess, message)
+        stoppable = self._collect_stop_skills(message)
+        if stoppable:
+            return self._targeted_unless_blacklisted(stoppable, utterance, sess, message)
 
         # no candidates at all (§4.1 step 1) -> §5 global stop
         return self._global_stop(utterance, sess)

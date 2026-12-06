@@ -224,7 +224,8 @@ class TestProbeAndBlacklist(TestCase):
         self.assertEqual(recorder.count({"intent.service.intent.reply"}), 1)
         self.assertEqual(recorder.count(STOP_CLASS), 0)
 
-    def test_blacklisted_stop_intent_gives_global_stop_and_no_audio_stop(self):
+    def test_blacklisted_stop_intent_is_unmatched_and_stops_nothing(self):
+        """STOP-1 4.1: "If no candidate survives the filter at step 4 or step 5, `match` MUST return `None`"."""
         live = self._activate()
         live.blacklisted_intents = [f"{self.skill_id}:stop"]
         bus = self.minicroft.bus
@@ -232,8 +233,9 @@ class TestProbeAndBlacklist(TestCase):
         bus.emit(Message(SPEC_UTTERANCE, {"utterances": ["stop"], "lang": "en-US"},
                          {"session": live.serialize(), "source": "A", "destination": "B"}))
         TestTargetedStopAudioFirst._wait(
-            lambda: recorder.count({f"{PIPELINE_ID}:global_stop"}) >= 1)
+            lambda: recorder.count({SpecMessage.INTENT_UNMATCHED.value}) >= 1)
         recorder.stop()
-        self.assertEqual(recorder.count({f"{self.skill_id}:stop"}), 0)
-        self.assertEqual(recorder.count({AUDIO_STOP, LEGACY_AUDIO_STOP}), 0)
-        self.assertEqual(recorder.count({SpecMessage.STOP.value}), 1)
+        self.assertEqual(recorder.count({f"{self.skill_id}:stop", f"{self.skill_id}.stop",
+                                         f"{self.skill_id}.stop.response",
+                                         f"{PIPELINE_ID}:global_stop"}), 0)
+        self.assertEqual(recorder.count(STOP_CLASS), 0)
