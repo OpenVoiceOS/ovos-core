@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.16a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.16a1) (2026-12-06)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.15a1...3.7.16a1)
+
+**Closed issues:**
+
+- stop: a blacklisted active skill makes the stop a global stop [\#1084](https://github.com/OpenVoiceOS/ovos-core/issues/1084)
+
+**Merged pull requests:**
+
+- fix: the stop plugin declines when the blacklist leaves no stop target [\#1087](https://github.com/OpenVoiceOS/ovos-core/pull/1087) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.15a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.15a1) (2026-12-06)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.14a1...3.7.15a1)
@@ -339,7 +351,6 @@
 **Merged pull requests:**
 
 - test: cover StopService real locale matching [\#986](https://github.com/OpenVoiceOS/ovos-core/pull/986) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- test: port unique xformers.py coverage into test\_transformers.py [\#984](https://github.com/OpenVoiceOS/ovos-core/pull/984) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.5.6a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.6a1) (2026-09-13)
 
@@ -511,15 +522,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
-
-## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
 
 ## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+
+## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
