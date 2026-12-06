@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.13a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.13a1) (2026-12-06)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.12a2...3.7.13a1)
+
+**Closed issues:**
+
+- pip\_uninstall removes a protected package when the constraints fetch fails [\#1080](https://github.com/OpenVoiceOS/ovos-core/issues/1080)
+
+**Merged pull requests:**
+
+- fix: refuse pip\_uninstall when the protected package list cannot be read [\#1081](https://github.com/OpenVoiceOS/ovos-core/pull/1081) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.12a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.12a2) (2026-12-05)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.12a1...3.7.12a2)
@@ -19,10 +31,6 @@
 ## [3.7.11a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a3) (2026-12-04)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a2...3.7.11a3)
-
-**Merged pull requests:**
-
-- ci: check the alpha channel strictly and drop the unresolvable rows [\#974](https://github.com/OpenVoiceOS/ovos-core/pull/974) ([JarbasAl](https://github.com/JarbasAl))
 
 ## [3.7.11a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a2) (2026-12-03)
 
@@ -342,15 +350,10 @@
 
 - revert: drop ovos.skills.fallback.list; the fallback registry is not served on the bus [\#988](https://github.com/OpenVoiceOS/ovos-core/pull/988) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - fix: include the installer's error output in the failure reply [\#979](https://github.com/OpenVoiceOS/ovos-core/pull/979) ([goldyfruit](https://github.com/goldyfruit))
-- feat: load newly installed plugin skills as soon as the installer reports completion [\#977](https://github.com/OpenVoiceOS/ovos-core/pull/977) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [3.5.4a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.4a1) (2026-09-10)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.3a2...3.5.4a1)
-
-**Merged pull requests:**
-
-- fix: drop the deprecated setup\_locale call [\#975](https://github.com/OpenVoiceOS/ovos-core/pull/975) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.5.3a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.3a2) (2026-09-10)
 

@@ -409,7 +409,7 @@ def _store_with_fake_uv(tmp_path, monkeypatch, stderr_text: str) -> SkillsStore:
     """A store whose pip backend is a failing fake uv and whose constraints file exists."""
     monkeypatch.setattr(SkillsStore, "UV", _fake_uv(tmp_path, stderr_text))
     constraints = tmp_path / "constraints.txt"
-    constraints.write_text("")
+    constraints.write_text("ovos-core>=2.1.0\n")
     store = SkillsStore(bus=MessageBusMock(), config={"allow_pip": True, "constraints": str(constraints)})
     store.play_error_sound = Mock()
     return store
@@ -606,13 +606,13 @@ def test_a_package_named_only_in_a_comment_is_not_protected(skills_store, tmp_pa
     """Comments are prose. They never named a distribution, and must not."""
     constraints = tmp_path / "constraints.txt"
     constraints.write_text(
-        "# ovos-core is pinned elsewhere; this line is prose, not a pin.\n"
+        "# ovos-skill-foo is pinned elsewhere; this line is prose, not a pin.\n"
         "--index-url https://example.invalid/simple\n"
         "some-other-package==1.0\n"
     )
     skills_store.play_error_sound = Mock()
     skills_store._run_pip = Mock(return_value="ok")
-    assert skills_store.pip_uninstall(["ovos-core"], constraints=str(constraints)) is True
+    assert skills_store.pip_uninstall(["ovos-skill-foo"], constraints=str(constraints)) is True
     skills_store.play_error_sound.assert_not_called()
 
 
@@ -881,3 +881,268 @@ def test_an_empty_config_set_later_is_used_as_given(monkeypatch):
     store.pip_install.assert_not_called()
     store.config = None
     assert store.config == {"allow_pip": True}, "None means the live configuration"
+
+
+# --------------------------------------------------------------------------
+# The protected list must be read from a real constraints file
+# --------------------------------------------------------------------------
+
+import requests as _requests
+
+URL = "https://example.invalid/constraints.txt"
+
+VALID_CONSTRAINTS = """\
+# pins for the stable channel
+
+ovos-core>=2.1.0,<3.0.0
+ovos-utils==0.9.1  # inline comment
+ovos-plugin-manager[extra]>=1.0
+ovos-tts-plugin-demo>=0.7.1,<1.0.0;python_version<"3.14"
+--extra-index-url https://example.invalid/simple
+Some_Other.Package~=2.0
+"""
+
+MARKER_ONLY_HIT = 'ovos-core>=2.1.0 ; python_version >= "3.9"\n'
+
+
+def _response(text="", status=200):
+    resp = MagicMock()
+    resp.status_code = status
+    resp.text = text
+    return resp
+
+
+def _uninstall_over_http(store, response=None, get_error=None, packages=("ovos-core",)):
+    """Run pip_uninstall against a mocked constraints URL; return (result, popen)."""
+    store.play_error_sound = Mock()
+    store.play_success_sound = Mock()
+    get = Mock(side_effect=get_error) if get_error else Mock(return_value=response)
+    with patch("ovos_core.skill_installer.requests.head", return_value=_response()), \
+            patch("ovos_core.skill_installer.requests.get", get), \
+            patch("ovos_core.skill_installer.Popen") as popen:
+        res = store.pip_uninstall(list(packages), constraints=URL)
+    return res, popen, get
+
+
+@pytest.mark.parametrize("response", [
+    _response("404: Not Found", 404),
+    _response("", 500),
+    _response("ovos-core==1.0\n", 403),
+])
+def test_pip_uninstall_refuses_a_non_200_constraints_fetch(skills_store, response):
+    res, popen, _ = _uninstall_over_http(skills_store, response, packages=["unrelated"])
+    assert res is False
+    popen.assert_not_called()
+    skills_store.play_error_sound.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [
+    _requests.ConnectionError("down"),
+    _requests.Timeout("slow"),
+])
+def test_pip_uninstall_refuses_when_the_constraints_fetch_raises(skills_store, error):
+    res, popen, _ = _uninstall_over_http(skills_store, get_error=error,
+                                         packages=["unrelated"])
+    assert res is False
+    popen.assert_not_called()
+    skills_store.play_error_sound.assert_called_once()
+
+
+def test_constraints_requests_carry_a_timeout(skills_store):
+    skills_store.play_error_sound = Mock()
+    with patch("ovos_core.skill_installer.requests.head",
+               return_value=_response()) as head, \
+            patch("ovos_core.skill_installer.requests.get",
+                  return_value=_response(VALID_CONSTRAINTS)) as get, \
+            patch.object(skills_store, "_run_pip", return_value="ok"):
+        skills_store.pip_uninstall(["unrelated"], constraints=URL)
+    assert head.call_args.kwargs["timeout"] == 10
+    assert get.call_args.kwargs["timeout"] == 10
+
+
+@pytest.mark.parametrize("body", [
+    "",
+    "\n\n  \n",
+    "# only comments\n# ovos-core\n",
+    "--index-url https://example.invalid/simple\n",
+    "<html><body>Sign in to the network</body></html>",
+    "<!DOCTYPE html>\n<html>\n<head><title>Portal</title></head>\n</html>\n",
+    "Not Found",
+    "404: Not Found",
+    "ovos-core>=2.1.0\n<html>\n",
+])
+def test_pip_uninstall_refuses_a_200_body_that_is_not_a_constraints_file(skills_store, body):
+    res, popen, _ = _uninstall_over_http(skills_store, _response(body),
+                                         packages=["unrelated"])
+    assert res is False
+    popen.assert_not_called()
+    skills_store.play_error_sound.assert_called_once()
+
+
+@pytest.mark.parametrize("body", ["", "# nothing here\n", "--index-url https://example.invalid\n"])
+def test_pip_uninstall_refuses_a_local_file_with_no_requirement_line(skills_store, tmp_path, body):
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text(body)
+    skills_store.play_error_sound = Mock()
+    with patch("ovos_core.skill_installer.Popen") as popen:
+        res = skills_store.pip_uninstall(["unrelated"], constraints=str(constraints))
+    assert res is False
+    popen.assert_not_called()
+    skills_store.play_error_sound.assert_called_once()
+
+
+@pytest.mark.parametrize("body", [VALID_CONSTRAINTS, MARKER_ONLY_HIT])
+def test_a_valid_fetched_file_protects_its_packages(skills_store, body):
+    res, popen, _ = _uninstall_over_http(skills_store, _response(body))
+    assert res is False
+    popen.assert_not_called()
+    skills_store.play_error_sound.assert_called_once()
+
+
+def test_a_valid_fetched_file_lets_an_unprotected_package_go(skills_store):
+    skills_store._run_pip = Mock(return_value="ok")
+    res, _, _ = _uninstall_over_http(skills_store, _response(VALID_CONSTRAINTS),
+                                     packages=["unrelated"])
+    assert res is True
+    skills_store._run_pip.assert_called_once()
+    skills_store.play_error_sound.assert_not_called()
+
+
+def test_the_built_in_protected_list_is_used_for_a_missing_constraints_path(skills_store):
+    skills_store.play_error_sound = Mock()
+    skills_store.validate_constraints = Mock(return_value=True)
+    with patch("ovos_core.skill_installer.Popen") as popen:
+        res = skills_store.pip_uninstall(["ovos-workshop"], constraints="not/a/real/path")
+    assert res is False
+    popen.assert_not_called()
+    skills_store._run_pip = Mock(return_value="ok")
+    assert skills_store.pip_uninstall(["unrelated"], constraints="not/a/real/path") is True
+
+
+@pytest.mark.parametrize("line", [
+    "pkg==1.0",
+    "pkg[extra]>=1",
+    "pkg>=1,<2 ; python_version<'3.12'",
+    "pkg>=1  # note",
+    "pkg @ https://example.invalid/pkg-1.0-py3-none-any.whl",
+    "https://example.invalid/pkg-1.0-py3-none-any.whl",
+    "/srv/wheels/pkg-1.0-py3-none-any.whl",
+    "git+https://example.invalid/pkg.git#egg=pkg",
+    "-e git+https://example.invalid/pkg.git#egg=pkg",
+    "--extra-index-url https://example.invalid/simple",
+    "-c other.txt",
+    "pkg==1.0 --hash=sha256:" + "a" * 64,
+    "pkg==1.0 \\",
+    "    --hash=sha256:" + "b" * 64,
+    "   ",
+    "# comment",
+])
+def test_every_real_constraints_line_shape_is_accepted(line):
+    assert SkillsStore._is_constraints_line(line) is True
+
+
+@pytest.mark.parametrize("line", ["<html>", "404: Not Found", "Not Found", "Please sign in", "}"])
+def test_prose_and_markup_are_not_constraints_lines(line):
+    assert SkillsStore._is_constraints_line(line) is False
+
+
+@pytest.mark.parametrize("body", ["404: Not Found", "ovos-core==1.0"])
+def test_the_failed_bus_request_is_answered_when_the_fetch_is_refused(body):
+    store = SkillsStore(bus=MessageBusMock(), config={"allow_pip": True})
+    store.play_error_sound = Mock()
+    status = 404 if body.startswith("404") else 200
+    with patch("ovos_core.skill_installer.requests.head", return_value=_response()), \
+            patch("ovos_core.skill_installer.requests.get",
+                  return_value=_response(body, status)), \
+            patch("ovos_core.skill_installer.Popen") as popen:
+        store.config["constraints"] = URL
+        store.handle_uninstall_python(Message("ovos.pip.uninstall", {"packages": ["ovos-core"]}))
+    popen.assert_not_called()
+    assert store.bus.message_types[-1] == "ovos.pip.uninstall.failed"
+    assert store.bus.message_data[-1]["error"] == "error in pip subprocess"
+
+
+HASH = "--hash=sha256:" + "a" * 64
+HASH_PINNED = (
+    "# generated by pip-compile --generate-hashes\n"
+    f"pkg-one==1.0 {HASH}\n"
+    f"pkg-two==2.0 \\\n    {HASH} \\\n    --hash=sha256:" + "b" * 64 + "\n"
+)
+
+
+@pytest.mark.parametrize("line", [f"pkg==1.0 {HASH}", "pkg==1.0 \\", f"    {HASH}"])
+def test_a_hash_pin_line_names_its_package(line):
+    assert SkillsStore._is_constraints_line(line) is True
+    if not line.lstrip().startswith("-"):
+        assert SkillsStore._constrained_name(line) == "pkg"
+
+
+@pytest.mark.parametrize("line", ["Sign - in", "Sign --in", "pkg==1.0 --index-url x"])
+def test_only_a_hash_option_may_follow_a_requirement(line):
+    assert SkillsStore._is_constraints_line(line) is False
+
+
+def test_a_hash_pinned_file_protects_its_packages_and_frees_the_rest(skills_store, tmp_path):
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text(HASH_PINNED)
+    skills_store.play_error_sound = Mock()
+    skills_store._run_pip = Mock(return_value="ok")
+    assert skills_store.pip_uninstall(["unrelated"], constraints=str(constraints)) is True
+    skills_store._run_pip.assert_called_once()
+    for listed in ("pkg-one", "pkg-two"):
+        assert skills_store.pip_uninstall([listed], constraints=str(constraints)) is False
+    assert skills_store._run_pip.call_count == 1
+
+
+@pytest.mark.parametrize("body", ["Forbidden", "OK"])
+def test_a_one_word_body_still_protects_the_core_packages(skills_store, body):
+    res, popen, _ = _uninstall_over_http(skills_store, _response(body))
+    assert res is False
+    popen.assert_not_called()
+    skills_store._run_pip = Mock(return_value="ok")
+    res, _, _ = _uninstall_over_http(skills_store, _response(body), packages=["unrelated"])
+    assert res is True
+    skills_store._run_pip.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["ovos-core", "ovos-utils", "ovos-plugin-manager",
+                                  "ovos-config", "ovos-bus-client", "ovos-workshop"])
+def test_the_core_packages_are_protected_whatever_the_file_lists(skills_store, tmp_path, name):
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text("some-package==1.0\n")
+    skills_store.play_error_sound = Mock()
+    skills_store._run_pip = Mock(return_value="ok")
+    assert skills_store.pip_uninstall([name], constraints=str(constraints)) is False
+    skills_store._run_pip.assert_not_called()
+
+
+def test_a_bom_at_the_start_of_a_local_file_is_ignored(skills_store, tmp_path):
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_bytes(b"\xef\xbb\xbfpkg-one==1.0\n")
+    skills_store.play_error_sound = Mock()
+    skills_store._run_pip = Mock(return_value="ok")
+    assert skills_store.pip_uninstall(["pkg-one"], constraints=str(constraints)) is False
+    assert skills_store.pip_uninstall(["unrelated"], constraints=str(constraints)) is True
+
+
+def test_a_bom_at_the_start_of_a_fetched_text_is_ignored(skills_store):
+    body = "\ufeffpkg-one==1.0\n"
+    res, popen, _ = _uninstall_over_http(skills_store, _response(body), packages=["pkg-one"])
+    assert res is False
+    popen.assert_not_called()
+    skills_store._run_pip = Mock(return_value="ok")
+    res, _, _ = _uninstall_over_http(skills_store, _response(body), packages=["unrelated"])
+    assert res is True
+
+
+def test_a_raised_fetch_error_is_answered_once_on_the_bus():
+    store = SkillsStore(bus=MessageBusMock(), config={"allow_pip": True, "constraints": URL})
+    store.play_error_sound = Mock()
+    with patch("ovos_core.skill_installer.requests.head", return_value=_response()), \
+            patch("ovos_core.skill_installer.requests.get",
+                  side_effect=_requests.ConnectionError("down")), \
+            patch("ovos_core.skill_installer.Popen") as popen:
+        store.handle_uninstall_python(Message("ovos.pip.uninstall", {"packages": ["ovos-core"]}))
+    popen.assert_not_called()
+    assert store.bus.message_types.count("ovos.pip.uninstall.failed") == 1
+    assert "ovos.pip.uninstall.complete" not in store.bus.message_types
