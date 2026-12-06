@@ -1355,6 +1355,9 @@ class TestHandleUtterance(unittest.TestCase):
                           return_value=[("ovos-stop-pipeline-plugin", stop_svc.match_high)]), \
              patch.object(stop_svc, "_collect_stop_skills", return_value=["skill_a"]), \
              patch.object(stop_svc, "_stop_candidates", return_value=["skill_a"]), \
+             patch.object(stop_svc, "_targeted_unless_blacklisted",
+                          lambda stoppable, utterance, sess, message:
+                          stop_svc._targeted_stop("skill_a", utterance, sess, message)), \
              patch("ovos_core.intent_services.service.SessionManager.get",
                    return_value=sess), \
              patch("ovos_core.intent_services.service.SessionManager.sync"), \
@@ -1364,8 +1367,9 @@ class TestHandleUtterance(unittest.TestCase):
                    return_value=["en-US"]):
             svc.handle_utterance(msg)
 
-        # the plugin filters a blacklisted stop intent itself (STOP-1 §6.3); it is
-        # forced to return the Match here, to test the orchestrator's own backstop.
+        # the plugin declines a blacklisted stop intent itself (STOP-1 §6.3);
+        # its filter is bypassed so that the Match reaches the orchestrator's
+        # own rejection (_match_rejected).
         # the match was discarded (blacklisted) — no dispatch, and the live
         # session's active_handlers must be exactly as before.
         self.assertEqual(sess.active_handlers, before)
