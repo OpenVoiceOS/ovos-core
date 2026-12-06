@@ -698,6 +698,27 @@ class TestHandleStopConfirmationExtra(unittest.TestCase):
         svc._targeted_stop("skill_a", "stop", sess, _round_message("uid-1"))
         self.assertEqual(len(self._audio_stops(svc)), 1)
 
+    def test_probe_message_without_utterance_id_sends_no_audio_stop(self):
+        """`intent.service.intent.get` probes carry no utterance_id and never dispatch."""
+        svc = _make_service()
+        svc.bus.emit = MagicMock()
+        sess = Session("s")
+        sess.activate_skill("skill_a")
+        sess.is_speaking = True
+        match = svc._targeted_stop("skill_a", "stop", sess,
+                                   Message("intent.service.intent.get", {}, {"session": sess.serialize()}))
+        self.assertEqual(match.match_type, "skill_a:stop")
+        self.assertEqual(self._audio_stops(svc), [])
+
+    def test_blacklisted_stop_intent_is_not_a_candidate(self):
+        svc = _make_service()
+        sess = Session("s")
+        sess.activate_skill("skill_a")
+        sess.activate_skill("skill_b")
+        sess.blacklisted_intents = ["skill_a:stop"]
+        with patch("ovos_core.intent_services.stop_service.SessionManager.get", return_value=sess):
+            self.assertEqual(svc._stop_candidates(_round_message("uid-1", sess)), ["skill_b"])
+
     def test_stop_confirmation_sends_no_audio_stop(self):
         """The confirmation follows the skill's spoken reply, which an audio stop would drop."""
         svc = _make_service()

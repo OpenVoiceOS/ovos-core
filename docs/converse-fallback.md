@@ -128,9 +128,11 @@ Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop
 
 ### Audio stop in a targeted stop
 
-A targeted stop sends one `ovos.audio.stop` before the `<skill_id>:stop` dispatch reaches the skill. The message is a forward of the utterance message: `session`, `source` and `destination` stay as they are. The stop plugin sends it when it builds the targeted match, whether or not speech is playing. A speech request that is queued and not yet playing is dropped too.
+A targeted stop sends one `ovos.audio.stop` before the `<skill_id>:stop` dispatch reaches the skill. The message is a forward of the utterance message: `session`, `source` and `destination` stay as they are. The stop plugin sends it when it builds the targeted match, whether or not speech is playing.
 
-The audio service drops every speech request that arrived before an audio stop. Core therefore sends no `ovos.audio.stop` after the dispatch, or the spoken confirmation of the skill would be dropped. A global stop sends the one `ovos.stop` broadcast and no `ovos.audio.stop`.
+OVOS-AUDIO-1 section 6 says: "When the audio output service receives a stop signal, it: 1. **clears** the scheduled playback queue of all pending items; 2. **terminates** any in-progress scheduled playback". The audio service therefore drops the speech it holds when the stop arrives. Core sends no `ovos.audio.stop` after the dispatch, or the spoken confirmation of the skill would be dropped. A global stop sends the one `ovos.stop` broadcast and no `ovos.audio.stop`.
+
+Two cases send no audio stop. A read-only probe (`intent.service.intent.get`) builds the match but dispatches nothing, and its message carries no `utterance_id`. A skill whose `<skill_id>:stop` is in the session `blacklisted_intents` is not a stop candidate (OVOS-STOP-1 section 6.3), so the input gives a global stop.
 
 | Step | Message |
 |---|---|

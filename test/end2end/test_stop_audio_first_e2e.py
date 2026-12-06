@@ -23,6 +23,7 @@ AUDIO_STOP = SpecMessage.AUDIO_STOP.value
 LEGACY_AUDIO_STOP = "mycroft.audio.speech.stop"
 STOP_CLASS = {AUDIO_STOP, LEGACY_AUDIO_STOP, SpecMessage.STOP.value, "mycroft.stop"}
 SPEAK_TOPICS = ("speak", SpecMessage.SPEAK.value)
+CONFIRMATION = "stopped, as a skill with a stop dialog would say"
 
 
 class _Recorder:
@@ -39,10 +40,11 @@ class _Recorder:
     def stop(self):
         self.bus.remove("message", self._on_message)
 
-    def index(self, topics, start=0):
+    def index(self, topics, start=0, utterance=None):
         topics = {topics} if isinstance(topics, str) else set(topics)
         for i in range(start, len(self.messages)):
-            if self.messages[i].msg_type in topics:
+            m = self.messages[i]
+            if m.msg_type in topics and (utterance is None or m.data.get("utterance") == utterance):
                 return i
         raise AssertionError(f"none of {sorted(topics)} on the bus")
 
@@ -79,7 +81,7 @@ class TestTargetedStopAudioFirst(TestCase):
 
             # the skill confirms its stop by speaking, as a skill with a stop dialog does
             def confirm(message):
-                minicroft.bus.emit(message.forward("speak", {"utterance": "stopped"}))
+                minicroft.bus.emit(message.forward("speak", {"utterance": CONFIRMATION}))
 
             minicroft.bus.on(f"{self.skill_id}:stop", confirm)
             recorder = _Recorder(minicroft.bus)
@@ -109,7 +111,7 @@ class TestTargetedStopAudioFirst(TestCase):
 
         audio = rec.index(AUDIO_STOP, start)
         dispatch = rec.index(f"{self.skill_id}:stop", start)
-        speak = rec.index(SPEAK_TOPICS, dispatch)
+        speak = rec.index(SPEAK_TOPICS, dispatch, utterance=CONFIRMATION)
         response = rec.index(f"{self.skill_id}.stop.response", start)
         self.assertLess(audio, dispatch)
         self.assertLess(dispatch, speak)
@@ -157,3 +159,81 @@ class TestGlobalStopAudio(TestCase):
                             recorder.index(SpecMessage.STOP.value))
         finally:
             minicroft.stop()
+
+
+HIGH = "ovos-stop-pipeline-plugin-high"
+MEDIUM = "ovos-stop-pipeline-plugin-medium"
+LOW = "ovos-stop-pipeline-plugin-low"
+PROBE_EXCLUDED = ["converse"]
+
+
+class TestProbeAndBlacklist(TestCase):
+    """A probe never stops speech; a blacklisted stop intent is no candidate."""
+    skill_id = "ovos-skill-count.openvoiceos"
+
+    def setUp(self):
+        LOG.set_level("DEBUG")
+        self.minicroft = get_minicroft([self.skill_id], modernize=True, emit_legacy=True)
+        self.addCleanup(self.minicroft.stop)
+        self.addCleanup(LOG.set_level, "CRITICAL")
+        self.session = Session("123")
+        self.session.lang = "en-US"
+        self.session.pipeline = [HIGH, "ovos-padatious-pipeline-plugin-high"]
+
+    def _activate(self):
+        bus = self.minicroft.bus
+        create_daemon(lambda: bus.emit(Message(
+            SPEC_UTTERANCE, {"utterances": ["count to infinity"], "lang": "en-US"},
+            {"session": self.session.serialize(), "source": "A", "destination": "B"})))
+        live = _wait_for_active_skill(bus, "123", self.skill_id)
+        live.pipeline = [HIGH, MEDIUM, LOW]
+        live.is_speaking = True
+        return live
+
+    def _probe_replies(self, live, utterance):
+        bus = self.minicroft.bus
+        recorder = _Recorder(bus)
+        bus.emit(Message("intent.service.intent.get",
+                         {"utterance": utterance, "lang": "en-US",
+                          "exclude_pipeline": PROBE_EXCLUDED},
+                         {"session": live.serialize(), "lang": "en-US"}))
+        TestTargetedStopAudioFirst._wait(
+            lambda: recorder.count({"intent.service.intent.reply"}) >= 1)
+        recorder.stop()
+        return recorder
+
+    def test_probe_sends_no_audio_stop_at_any_tier(self):
+        live = self._activate()
+        for utterance, matched_skill_id in [("stop", self.skill_id),
+                                          ("please stop the music now", self.skill_id),
+                                          ("go north", self.skill_id)]:
+            with self.subTest(utterance=utterance):
+                rec = self._probe_replies(live, utterance)
+                reply = rec.messages[rec.index("intent.service.intent.reply")]
+                intent = reply.data["intent"]
+                self.assertEqual(intent["skill_id"], matched_skill_id)
+                self.assertEqual(rec.count(STOP_CLASS), 0)
+
+    def test_skill_will_match_sends_no_audio_stop(self):
+        live = self._activate()
+        skill = self.minicroft.plugin_skills[self.skill_id].instance
+        recorder = _Recorder(self.minicroft.bus)
+        self.assertTrue(skill.skill_will_match("stop", "en-US", exclude_pipeline=PROBE_EXCLUDED,
+                                               session=live))
+        recorder.stop()
+        self.assertEqual(recorder.count({"intent.service.intent.reply"}), 1)
+        self.assertEqual(recorder.count(STOP_CLASS), 0)
+
+    def test_blacklisted_stop_intent_gives_global_stop_and_no_audio_stop(self):
+        live = self._activate()
+        live.blacklisted_intents = [f"{self.skill_id}:stop"]
+        bus = self.minicroft.bus
+        recorder = _Recorder(bus)
+        bus.emit(Message(SPEC_UTTERANCE, {"utterances": ["stop"], "lang": "en-US"},
+                         {"session": live.serialize(), "source": "A", "destination": "B"}))
+        TestTargetedStopAudioFirst._wait(
+            lambda: recorder.count({f"{PIPELINE_ID}:global_stop"}) >= 1)
+        recorder.stop()
+        self.assertEqual(recorder.count({f"{self.skill_id}:stop"}), 0)
+        self.assertEqual(recorder.count({AUDIO_STOP, LEGACY_AUDIO_STOP}), 0)
+        self.assertEqual(recorder.count({SpecMessage.STOP.value}), 1)

@@ -109,15 +109,18 @@ class StopService(ConfidenceMatcherPipeline):
         """OVOS-STOP-1 §4.1 stop candidates: the ``response_mode`` holder first,
         then ``active_handlers`` by recency.
 
-        Blacklisted skills (§6.3) and this plugin's own ``pipeline_id`` are left out.
+        Blacklisted skills, skills whose ``<skill_id>:stop`` is blacklisted (§6.3)
+        and this plugin's own ``pipeline_id`` are left out.
         """
         sess = SessionManager.get(message)
         blacklisted = sess.blacklisted_skills or []
+        blacklisted_intents = sess.blacklisted_intents or []
         candidates: List[str] = []
         holder = self.get_response_mode_holder(message)
         for skill_id in [holder] + self.get_active_skills(message):
             if skill_id and skill_id not in candidates \
                     and skill_id not in blacklisted \
+                    and f"{skill_id}:stop" not in blacklisted_intents \
                     and skill_id != self.pipeline_id:
                 candidates.append(skill_id)
         return candidates
@@ -280,16 +283,17 @@ class StopService(ConfidenceMatcherPipeline):
                            if sess.response_mode and sess.response_mode.get("skill_id") == skill_id
                            else UtteranceState.INTENT),
             )
+            # Only a round the orchestrator dispatches carries an utterance_id: a
+            # read-only probe (`intent.service.intent.get`) must not stop speech.
+            # Before the dispatch, never after: the audio service drops the
+            # speech it holds when the stop arrives, the spoken confirmation of
+            # the skill included. Sent whether or not speech is playing.
+            # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the translator
+            # mirrors it onto the legacy "mycroft.audio.speech.stop".
+            self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
         if skill_id not in self._stop_listeners:
             self._stop_listeners.add(skill_id)
             self.bus.on(f"{skill_id}.stop.response", self.handle_stop_confirmation)
-        # Before the dispatch, never after: ovos-audio drops every speech
-        # request that arrived before an audio stop, the skill's spoken
-        # confirmation included. Sent whether or not speech is playing, because
-        # a request that is queued and not yet playing is dropped too.
-        # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the translator
-        # mirrors it onto the legacy "mycroft.audio.speech.stop".
-        self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
         drained = Session.deserialize(sess.serialize())
         drained.disable_response_mode(skill_id)
         drained.deactivate_skill(skill_id)
