@@ -239,3 +239,36 @@ class TestProbeAndBlacklist(TestCase):
                                          f"{self.skill_id}.stop.response",
                                          f"{PIPELINE_ID}:global_stop"}), 0)
         self.assertEqual(recorder.count(STOP_CLASS), 0)
+
+
+class TestMediumGlobalStopWithActiveSkill(TestCase):
+    """OVOS-STOP-1 §5.1: global-stop vocabulary gives the global stop on the medium tier, with a skill active."""
+    skill_id = "ovos-skill-count.openvoiceos"
+
+    def test_global_vocabulary_gives_global_stop_not_targeted_stop(self):
+        minicroft = get_minicroft([self.skill_id], modernize=True, emit_legacy=True)
+        try:
+            session = Session("123")
+            session.lang = "en-US"
+            session.pipeline = ["ovos-padatious-pipeline-plugin-high",
+                                "ovos-stop-pipeline-plugin-medium"]
+
+            def make_it_count():
+                minicroft.bus.emit(Message(
+                    SPEC_UTTERANCE,
+                    {"utterances": ["count to infinity"], "lang": session.lang},
+                    {"session": session.serialize(), "source": "A", "destination": "B"}))
+
+            create_daemon(make_it_count)
+            live = _wait_for_active_skill(minicroft.bus, session.session_id, self.skill_id)
+            recorder = _Recorder(minicroft.bus)
+            minicroft.bus.emit(Message(
+                SPEC_UTTERANCE,
+                {"utterances": ["please stop everything"], "lang": live.lang},
+                {"session": live.serialize(), "source": "A", "destination": "B"}))
+            TestTargetedStopAudioFirst._wait(lambda: recorder.count({SpecMessage.STOP.value}) >= 1)
+            recorder.stop()
+            self.assertEqual(recorder.count({f"{PIPELINE_ID}:global_stop"}), 1)
+            self.assertEqual(recorder.count({f"{self.skill_id}:stop"}), 0)
+        finally:
+            minicroft.stop()

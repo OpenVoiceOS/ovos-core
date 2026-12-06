@@ -380,13 +380,12 @@ class StopService(ConfidenceMatcherPipeline):
         return self.match_low(utterances, lang, message)
 
     def match_low(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
-        """Low-confidence fuzzy stop match, tried last before fallback.
+        """Fuzzy stop match above ``min_conf`` (default 0.5), with the
+        §4 cascade for the targeted stop.
 
-        Confidence is boosted when active skills are present. Below
-        ``min_conf`` (default 0.5), no match. Otherwise runs the §4 cascade.
-        A §5 global stop is given for global-stop vocabulary or when there is
-        no active handler (§4.1 step 1). When the blacklist removes every
-        candidate, no Match is returned.
+        Global-stop vocabulary gives the §5 global stop before the cascade,
+        unless the session blacklists the global stop. No active handler
+        also gives the global stop (§4.1 step 1).
         """
         sess = SessionManager.get(message)
         # we call flatten in case someone is sending the old style list of tuples
@@ -403,6 +402,11 @@ class StopService(ConfidenceMatcherPipeline):
 
         if conf < self.config.get("min_conf", 0.5):
             return None
+
+        global_stop_denied = f"{self.pipeline_id}:global_stop" in (sess.blacklisted_intents or []) or \
+                             self.pipeline_id in (sess.blacklisted_skills or [])
+        if not global_stop_denied and self._locale.voc_match(utterance, 'global_stop', lang, exact=False):
+            return self._global_stop(utterance, sess)
 
         # check if any skill can stop (§4 cascade)
         stoppable = self._collect_stop_skills(message)
