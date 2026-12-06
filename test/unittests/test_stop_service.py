@@ -668,26 +668,95 @@ class TestHandleStopConfirmationExtra(unittest.TestCase):
         self.assertIn("ovos.skills.converse.force_timeout", emitted)
         self.assertNotIn("mycroft.skills.abort_question", emitted)
 
-    def test_tts_stop_emitted_when_speaking(self):
-        """If the session is speaking, TTS stop should be emitted."""
+    def _audio_stops(self, svc):
+        return [c[0][0] for c in svc.bus.emit.call_args_list
+                if c[0][0].msg_type == SpecMessage.AUDIO_STOP.value]
+
+    def test_targeted_stop_sends_one_audio_stop_when_speaking(self):
         svc = _make_service()
         svc.bus.emit = MagicMock()
+        sess = Session("s")
+        sess.activate_skill("skill_a")
+        sess.is_speaking = True
+        message = Message("test", {}, {"utterance_id": "uid-1", "source": "A",
+                                       "destination": "B", "session": sess.serialize()})
+        svc._targeted_stop("skill_a", "stop", sess, message)
 
+        sent = self._audio_stops(svc)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0].data, {"skill_id": "skill_a"})
+        self.assertEqual(sent[0].context["source"], "A")
+        self.assertEqual(sent[0].context["destination"], "B")
+        self.assertEqual(sent[0].context["session"]["session_id"], "s")
+
+    def test_targeted_stop_sends_audio_stop_when_not_speaking(self):
+        svc = _make_service()
+        svc.bus.emit = MagicMock()
+        sess = Session("s")
+        sess.activate_skill("skill_a")
+        sess.is_speaking = False
+        svc._targeted_stop("skill_a", "stop", sess, _round_message("uid-1"))
+        self.assertEqual(len(self._audio_stops(svc)), 1)
+
+    def test_probe_message_without_utterance_id_sends_no_audio_stop(self):
+        """`intent.service.intent.get` probes carry no utterance_id and never dispatch."""
+        svc = _make_service()
+        svc.bus.emit = MagicMock()
+        sess = Session("s")
+        sess.activate_skill("skill_a")
+        sess.is_speaking = True
+        match = svc._targeted_stop("skill_a", "stop", sess,
+                                   Message("intent.service.intent.get", {}, {"session": sess.serialize()}))
+        self.assertEqual(match.match_type, "skill_a:stop")
+        self.assertEqual(self._audio_stops(svc), [])
+
+    def _blacklisted_stop_service(self, active, blacklisted):
+        svc = _make_service()
+        svc.bus.emit = MagicMock()
+        sess = Session("s")
+        for skill_id in active:
+            sess.activate_skill(skill_id)
+        sess.blacklisted_intents = blacklisted
+        patches = (patch.object(svc, "_stop_candidates", return_value=active),
+                   patch.object(svc, "_collect_stop_skills", return_value=active),
+                   patch.object(svc._locale, "voc_match",
+                                side_effect=lambda utt, voc, lang, exact=False: voc == "stop"),
+                   patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                         return_value=sess))
+        return svc, sess, patches
+
+    def test_blacklisted_stop_intent_only_candidate_returns_none(self):
+        """STOP-1 4.1: "If no candidate survives the filter at step 4 or step 5, `match` MUST return `None`"."""
+        svc, sess, patches = self._blacklisted_stop_service(["skill_a"], ["skill_a:stop"])
+        message = _round_message("uid-1", sess)
+        with patches[0], patches[1], patches[2], patches[3]:
+            self.assertIsNone(svc.match_high(["stop"], "en-US", message))
+        self.assertEqual(self._audio_stops(svc), [])
+
+    def test_blacklisted_stop_intent_skips_to_next_recent_skill(self):
+        """STOP-1 6.3: a blacklisted target is kept "out of the recency selection"; the next surviving skill is the target."""
+        svc, sess, patches = self._blacklisted_stop_service(["skill_b", "skill_a"], ["skill_b:stop"])
+        message = _round_message("uid-1", sess)
+        with patches[0], patches[1], patches[2], patches[3]:
+            match = svc.match_high(["stop"], "en-US", message)
+        self.assertEqual(match.match_type, "skill_a:stop")
+        self.assertEqual(match.skill_id, "skill_a")
+
+    def test_stop_confirmation_sends_no_audio_stop(self):
+        """The confirmation follows the skill's spoken reply, which an audio stop would drop."""
+        svc = _make_service()
         sess = Session("s")
         sess.activate_skill("skill_a")
         sess.is_speaking = True
         svc._targeted_stop("skill_a", "stop", sess, _round_message("uid-1"))
+        svc.bus.emit = MagicMock()
 
         msg = Message("skill_a.stop.response",
                       data={"skill_id": "skill_a", "result": True},
                       context={"utterance_id": "uid-1", "session": sess.serialize()})
+        svc.handle_stop_confirmation(msg)
 
-        with patch("ovos_core.intent_services.stop_service.SessionManager.get",
-                   return_value=sess):
-            svc.handle_stop_confirmation(msg)
-
-        emitted = [c[0][0].msg_type for c in svc.bus.emit.call_args_list]
-        self.assertIn(SpecMessage.AUDIO_STOP.value, emitted)
+        self.assertEqual(self._audio_stops(svc), [])
 
 
 class TestMatchMedium(unittest.TestCase):
@@ -1404,6 +1473,7 @@ class TestPreDrainEvictedByUtteranceHandled(unittest.TestCase):
         # higher-priority Match wins) -- never dispatched.
         svc._targeted_stop("skillA", "stop", sess, _round_message("uid-discarded"))
         self.assertEqual(len(svc._pre_drain), 1)
+        svc.bus.emit.reset_mock()  # the audio stop of match() is not under test here
 
         # this round's own §9.5 end marker fires regardless of whether a
         # Match from it was ever dispatched.

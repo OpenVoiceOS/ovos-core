@@ -213,6 +213,9 @@ class StopService(ConfidenceMatcherPipeline):
     def handle_stop_confirmation(self, message: Message) -> None:
         """Emit the kill signals that a confirmed targeted stop owes.
 
+        The audio stop is not among them: ``_targeted_stop`` sends it before
+        the dispatch, so that the skill's spoken confirmation is not dropped.
+
         The §8 terminal is the orchestrator's (STOP-1 §4.3). The listener is
         bound once per skill_id, so a response with no ``(utterance_id,
         skill_id)`` snapshot is ignored.
@@ -239,14 +242,6 @@ class StopService(ConfidenceMatcherPipeline):
                 # force-kill any ongoing converse - see @killable_event decorator (ovos-workshop)
                 self.bus.emit(message.reply("ovos.skills.converse.force_timeout", {"skill_id": skill_id}))
 
-            # TODO - track if speech is coming from this skill! not currently tracked (ovos-audio)
-            if SessionManager.get(message).is_speaking:
-                # force-kill any ongoing TTS
-                # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the
-                # translator's MIGRATION_MAP mirrors it onto the legacy
-                # "mycroft.audio.speech.stop" ovos-audio still listens on.
-                self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
-
     def _on_utterance_handled(self, message: Message) -> None:
         """Drop the snapshots of a finished round (§9.5 end-marker).
 
@@ -259,6 +254,17 @@ class StopService(ConfidenceMatcherPipeline):
             return
         for key in [k for k in self._pre_drain if k[0] == utt_id]:
             self._pre_drain.pop(key, None)
+
+    def _targeted_unless_blacklisted(self, stoppable: List[str], utterance: str,
+                                     sess: Session, message: Message) -> Optional[IntentHandlerMatch]:
+        """Targeted stop for the first ``stoppable`` skill (recency order) whose
+        ``<skill_id>:stop`` is not in ``blacklisted_intents`` (§6.3); ``None``
+        when none survives (§4.1)."""
+        blacklisted = sess.blacklisted_intents or []
+        for skill_id in stoppable:
+            if f"{skill_id}:stop" not in blacklisted:
+                return self._targeted_stop(skill_id, utterance, sess, message)
+        return None
 
     def _targeted_stop(self, skill_id: str, utterance: str,
                        sess: Session, message: Message) -> IntentHandlerMatch:
@@ -285,6 +291,14 @@ class StopService(ConfidenceMatcherPipeline):
                            if sess.response_mode and sess.response_mode.get("skill_id") == skill_id
                            else UtteranceState.INTENT),
             )
+            # Only a round the orchestrator dispatches carries an utterance_id: a
+            # read-only probe (`intent.service.intent.get`) must not stop speech.
+            # Before the dispatch, never after: the audio service drops the
+            # speech it holds when the stop arrives, the spoken confirmation of
+            # the skill included. Sent whether or not speech is playing.
+            # SpecMessage.AUDIO_STOP.value == "ovos.audio.stop"; the translator
+            # mirrors it onto the legacy "mycroft.audio.speech.stop".
+            self.bus.emit(message.forward(SpecMessage.AUDIO_STOP.value, {"skill_id": skill_id}))
         if skill_id not in self._stop_listeners:
             self._stop_listeners.add(skill_id)
             self.bus.on(f"{skill_id}.stop.response", self.handle_stop_confirmation)
@@ -340,9 +354,8 @@ class StopService(ConfidenceMatcherPipeline):
 
         if is_stop:
             # check if any skill can stop (§4 cascade)
-            candidates = self._collect_stop_skills(message)
-            if candidates:
-                return self._targeted_stop(candidates[0], utterance, sess, message)
+            return self._targeted_unless_blacklisted(
+                self._collect_stop_skills(message), utterance, sess, message)
 
         return None
 
@@ -382,9 +395,9 @@ class StopService(ConfidenceMatcherPipeline):
             return None
 
         # check if any skill can stop (§4 cascade)
-        candidates = self._collect_stop_skills(message)
-        if candidates:
-            return self._targeted_stop(candidates[0], utterance, sess, message)
+        stoppable = self._collect_stop_skills(message)
+        if stoppable:
+            return self._targeted_unless_blacklisted(stoppable, utterance, sess, message)
 
         # no candidates at all (§4.1 step 1) -> §5 global stop
         return self._global_stop(utterance, sess)

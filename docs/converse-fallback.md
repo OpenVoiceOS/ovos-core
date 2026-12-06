@@ -126,6 +126,21 @@ Controlled by `FallbackMode` from `ovos-workshop`:
 
 Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop request in priority order. Configured under `skills.stop` in `mycroft.conf`.
 
+### Audio stop in a targeted stop
+
+A targeted stop sends one `ovos.audio.stop` before the `<skill_id>:stop` dispatch reaches the skill. The message is a forward of the utterance message: `session`, `source` and `destination` stay as they are. The stop plugin sends it when it builds the targeted match, whether or not speech is playing.
+
+OVOS-AUDIO-1 section 6 says: "When the audio output service receives a stop signal, it: 1. **clears** the scheduled playback queue of all pending items; 2. **terminates** any in-progress scheduled playback". The audio service therefore drops the speech it holds when the stop arrives. Core sends no `ovos.audio.stop` after the dispatch, or the spoken confirmation of the skill would be dropped. A global stop sends the one `ovos.stop` broadcast and no `ovos.audio.stop`.
+
+Two cases send no audio stop. A read-only probe (`intent.service.intent.get`) builds the match but dispatches nothing, and its message carries no `utterance_id`. A skill whose `<skill_id>:stop` is in the session `blacklisted_intents` is not a stop candidate (OVOS-STOP-1 section 6.3), so the stop plugin declines when no other candidate survives (OVOS-STOP-1 section 4.1), and the next surviving skill in recency order is the target otherwise.
+
+| Step | Message |
+|---|---|
+| 1 | `ovos.audio.stop` |
+| 2 | `<skill_id>:stop` |
+| 3 | `speak` from the skill, if it confirms aloud |
+| 4 | `<skill_id>.stop.response` |
+
 ---
 
 ## Cross-References
