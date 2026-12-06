@@ -369,13 +369,15 @@ class StopService(ConfidenceMatcherPipeline):
         return None
 
     def match_medium(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
-        """Medium-confidence stop match: fuzzy ``stop``/``global_stop``
-        vocabulary, delegated to ``match_low`` for the actual dispatch."""
+        """Medium-confidence stop match: an utterance that contains
+        ``global_stop`` vocabulary gives the §5 global stop (§3.2); an utterance
+        with ``stop`` vocabulary is delegated to ``match_low``."""
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
-        if not (self._locale.voc_match(utterance, 'stop', lang, exact=False) or
-                self._locale.voc_match(utterance, 'global_stop', lang, exact=False)):
+        if self._locale.voc_match(utterance, 'global_stop', lang, exact=False):
+            return self._global_stop(utterance, SessionManager.get(message))
+        if not self._locale.voc_match(utterance, 'stop', lang, exact=False):
             return None
         return self.match_low(utterances, lang, message)
 

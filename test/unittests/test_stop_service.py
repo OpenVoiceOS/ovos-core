@@ -841,6 +841,51 @@ class TestBlacklistedSkillsStop(unittest.TestCase):
         self.assertEqual(match.match_type, GLOBAL_STOP)
 
 
+class TestMediumGlobalStop(unittest.TestCase):
+    """OVOS-STOP-1 §3.2 and §5.1: an utterance with global-stop vocabulary gives
+    the global stop on the medium tier, without the §4 cascade."""
+
+    def setUp(self):
+        self.svc = _make_service()
+        self.svc.bus.emit = MagicMock()
+
+    def _medium(self, utterance, skill_ids, voc_side_effect):
+        sess = Session("s")
+        for skill_id in skill_ids:
+            sess.activate_skill(skill_id)
+        message = _round_message("uid-1", sess)
+        with patch.object(self.svc._locale, "voc_match", side_effect=voc_side_effect), \
+             patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch("ovos_core.intent_services.stop_service.match_one",
+                   return_value=("stop", 0.9)), \
+             patch("ovos_core.intent_services.stop_service.SessionManager.get",
+                   return_value=sess):
+            return self.svc.match_medium([utterance], "en-US", message)
+
+    def _emitted_types(self):
+        return [c.args[0].msg_type for c in self.svc.bus.emit.call_args_list]
+
+    def test_global_stop_vocabulary_with_one_active_skill_is_global(self):
+        """STOP-1 5.1: the global stop, not a targeted stop of the one active skill, and no dispatch-time emit."""
+        match = self._medium("please stop everything", ["skill_a"],
+                             lambda utt, voc, lang, exact: voc in ("stop", "global_stop") and not exact)
+        self.assertEqual(match.match_type, GLOBAL_STOP)
+        self.assertEqual(self._emitted_types(), [])
+
+    def test_global_stop_vocabulary_with_two_active_skills_is_global(self):
+        """STOP-1 5.1: the global stop does not depend on the number of active skills."""
+        match = self._medium("please stop everything", ["skill_a", "skill_b"],
+                             lambda utt, voc, lang, exact: voc in ("stop", "global_stop") and not exact)
+        self.assertEqual(match.match_type, GLOBAL_STOP)
+        self.assertEqual(self._emitted_types(), [])
+
+    def test_ordinary_stop_vocabulary_still_targets_the_active_skill(self):
+        """STOP-1 4.1: ordinary stop vocabulary without global-stop vocabulary runs the cascade as before."""
+        match = self._medium("please stop the music now", ["skill_a"],
+                             lambda utt, voc, lang, exact: voc == "stop" and not exact)
+        self.assertEqual(match.match_type, "skill_a:stop")
+
+
 class TestMatchMedium(unittest.TestCase):
 
     def setUp(self):
@@ -853,13 +898,13 @@ class TestMatchMedium(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_stop_voc_match_delegates_to_match_low(self):
-        with patch.object(self.svc._locale, "voc_match", return_value=True), \
+        with patch.object(self.svc._locale, "voc_match", side_effect=lambda utt, voc, lang, exact: voc == "stop"), \
              patch.object(self.svc, "match_low", return_value="LOW_RESULT") as mock_low:
             result = self.svc.match_medium(["stop"], "en-US", Message("test"))
         self.assertEqual(result, "LOW_RESULT")
         mock_low.assert_called_once()
 
-    def test_global_stop_voc_delegates_to_match_low(self):
+    def test_global_stop_voc_gives_global_stop_without_match_low(self):
         def voc_match_side_effect(utt, voc, lang, exact):
             return voc == "global_stop"
 
@@ -867,20 +912,20 @@ class TestMatchMedium(unittest.TestCase):
              patch.object(StopService, "get_active_skills", return_value=[]), \
              patch.object(self.svc, "match_low", return_value="LOW_RESULT") as mock_low:
             result = self.svc.match_medium(["stop everything"], "en-US", Message("test"))
-        self.assertEqual(result, "LOW_RESULT")
-        mock_low.assert_called_once()
+        self.assertEqual(result.match_type, GLOBAL_STOP)
+        mock_low.assert_not_called()
 
     def test_global_stop_voc_without_stop_voc_still_matches(self):
-        """A 'global_stop' utterance with no 'stop' vocab match must still
-        reach match_low (the dead is_stop-guarded branch never applied)."""
+        """A 'global_stop' utterance with no 'stop' vocab match still gives
+        the global stop (§3.2), without reaching match_low."""
         def voc_match_side_effect(utt, voc, lang, exact):
             return voc == "global_stop"
 
         with patch.object(self.svc._locale, "voc_match", side_effect=voc_match_side_effect), \
              patch.object(self.svc, "match_low", return_value="LOW_RESULT") as mock_low:
             result = self.svc.match_medium(["global_stop_only"], "en-US", Message("test"))
-        self.assertEqual(result, "LOW_RESULT")
-        mock_low.assert_called_once()
+        self.assertEqual(result.match_type, GLOBAL_STOP)
+        mock_low.assert_not_called()
 
 
 class TestGetActiveSkills(unittest.TestCase):
