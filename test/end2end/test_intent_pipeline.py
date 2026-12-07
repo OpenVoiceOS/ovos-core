@@ -157,7 +157,7 @@ class TestIntentPipelineRouting(TestCase):
                 Message(
                     SpecMessage.INTENT_MATCHED,
                     data={"skill_id": self.skill_id,
-                          "intent_name": f"{self.skill_id}:count_to_n",
+                          "intent_name": "count_to_n",
                           "utterance": "count to 3", "lang": session.lang},
                     context={"skill_id": self.skill_id},
                 ),
@@ -240,7 +240,7 @@ class TestIntentPipelineRouting(TestCase):
                 Message(
                     SpecMessage.INTENT_MATCHED,
                     data={"skill_id": self.skill_id,
-                          "intent_name": f"{self.skill_id}:count_to_n",
+                          "intent_name": "count_to_n",
                           "utterance": "count to 3", "lang": session.lang},
                     context={"skill_id": self.skill_id},
                 ),
@@ -415,7 +415,7 @@ class TestIntentPipelineRouting(TestCase):
                 Message(
                     SpecMessage.INTENT_MATCHED,
                     data={"skill_id": self.skill_id,
-                          "intent_name": f"{self.skill_id}:count_to_n",
+                          "intent_name": "count_to_n",
                           "utterance": "count to 3", "lang": session.lang},
                     context={"skill_id": self.skill_id},
                 ),

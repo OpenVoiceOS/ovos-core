@@ -327,5 +327,36 @@ class TestDispatchFromMatch(unittest.TestCase):
         svc.intent_dispatcher.shutdown()
 
 
+    def _matched_for(self, match_type, skill_id):
+        svc, bus = self._make_service()
+        matched, dispatched = [], []
+        bus.on(SpecMessage.INTENT_MATCHED.value, matched.append)
+        bus.on(match_type, dispatched.append)
+        self._report_complete(bus)
+        match = IntentHandlerMatch(match_type=match_type, match_data={},
+                                   skill_id=skill_id, utterance="hello")
+        msg = Message(SpecMessage.UTTERANCE, {"utterances": ["hello"]},
+                      {"session": Session("s1").serialize()})
+        svc._dispatch_match(match, msg, "en-US", pipeline_id="p1")
+        svc.intent_dispatcher.shutdown()
+        return matched, dispatched
+
+    def test_matched_notification_carries_bare_intent_name(self):
+        """OVOS-PIPELINE-1 §9.2: ``intent_name`` is the matched intent name; the
+        dispatch topic keeps the ``<skill_id>:<intent_name>`` form."""
+        matched, dispatched = self._matched_for("music.skill:play_music", "music.skill")
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0].data["intent_name"], "play_music")
+        self.assertEqual(matched[0].data["skill_id"], "music.skill")
+        self.assertEqual(len(dispatched), 1)
+
+    def test_matched_notification_intent_name_without_skill_prefix(self):
+        """A match_type with no ``:`` is the whole intent name."""
+        topic = "ovos.skills.fallback.test.skill.request"
+        matched, _ = self._matched_for(topic, "test.skill")
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0].data["intent_name"], topic)
+
+
 if __name__ == "__main__":
     unittest.main()

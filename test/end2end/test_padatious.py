@@ -90,7 +90,7 @@ class TestPadatiousIntent(TestCase):
                 # PIPELINE-1 §9.2: matched notification, before the dispatch
                     Message(INTENT_MATCHED,
                             data={"skill_id": self.skill_id,
-                                  "intent_name": f"{self.skill_id}:greetings",
+                                  "intent_name": "greetings",
                                   "utterance": "good morning", "lang": session.lang},
                             context={"skill_id": self.skill_id}),
                 # PIPELINE-1 §8.1: orchestrator start before dispatch

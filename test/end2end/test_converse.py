@@ -90,7 +90,7 @@ class TestConverse(TestCase):
                               # padacioso#73): the pipeline now matches and dispatches on the
                               # canonical suffix-less intent id, not the legacy `.intent`-suffixed
                               # one (see test_padatious.py for full rationale).
-                              "intent_name": f"{self.skill_id}:start_parrot"},
+                              "intent_name": "start_parrot"},
                         context={"skill_id": self.skill_id}),
                 Message(f"{self.skill_id}:start_parrot",
                         data={"utterance": "start parrot mode", "lang": session.lang},
@@ -137,7 +137,7 @@ class TestConverse(TestCase):
                 # activation is registered and no activation callback
                 # fires.
                 Message(INTENT_MATCHED,
-                        data={"skill_id": self.skill_id, "intent_name": "converse:skill"},
+                        data={"skill_id": self.skill_id, "intent_name": "skill"},
                         context={"skill_id": self.skill_id}),
                 Message("converse:skill",
                         data={"utterances": ["echo test"], "lang": session.lang, "skill_id": self.skill_id},
@@ -189,7 +189,7 @@ class TestConverse(TestCase):
                 # activation is registered and no activation callback
                 # fires.
                 Message(INTENT_MATCHED,
-                        data={"skill_id": self.skill_id, "intent_name": "converse:skill"},
+                        data={"skill_id": self.skill_id, "intent_name": "skill"},
                         context={"skill_id": self.skill_id}),
                 Message("converse:skill",
                         data={"utterances": ["stop parrot"], "lang": session.lang, "skill_id": self.skill_id},
