@@ -542,6 +542,81 @@ class TestActivateAllowed(unittest.TestCase):
         svc.bus.emit.assert_not_called()
 
 
+class TestActivateRequestMakesConverseCandidate(unittest.TestCase):
+    """An `intent.service.skills.activate` request outside an intent dispatch
+    makes the skill a converse candidate (OVOS-CONVERSE-1 §2.1, §3.1)."""
+
+    def _request(self, svc, sess, skill_id):
+        emitted = []
+        svc.bus.emit = lambda m: emitted.append(m)
+        msg = _round("intent.service.skills.activate",
+                     {"skill_id": skill_id}, sess)
+        msg.context["skill_id"] = skill_id
+        svc.handle_activate_skill_request(msg)
+        close_round(msg)
+        return [m for m in emitted
+                if m.msg_type == "intent.service.skills.activated"]
+
+    @staticmethod
+    def _ids(handlers):
+        return [h["skill_id"] for h in handlers]
+
+    def test_activated_message_carries_both_lists(self):
+        svc = ConverseService(bus=FakeBus(), config={})
+        sess = Session("named-activate-1")
+        activated = self._request(svc, sess, "a.skill")
+        self.assertEqual(len(activated), 1)
+        wire = Session.deserialize(activated[0].context["session"])
+        self.assertEqual(self._ids(wire.converse_handlers), ["a.skill"])
+        self.assertEqual(self._ids(wire.active_handlers), ["a.skill"])
+
+    def test_order_and_repeat(self):
+        svc = ConverseService(bus=FakeBus(), config={})
+        sess = Session("named-activate-2")
+        self._request(svc, sess, "a.skill")
+        self._request(svc, sess, "b.skill")
+        self.assertEqual(self._ids(sess.converse_handlers),
+                         ["b.skill", "a.skill"])
+        self._request(svc, sess, "a.skill")
+        self.assertEqual(self._ids(sess.converse_handlers),
+                         ["a.skill", "b.skill"])
+        self.assertEqual(self._ids(sess.active_handlers),
+                         ["a.skill", "b.skill"])
+
+    def test_refused_request_changes_neither_list(self):
+        svc = ConverseService(bus=FakeBus(), config={"max_activations": 0})
+        sess = Session("named-activate-3")
+        activated = self._request(svc, sess, "a.skill")
+        self.assertEqual(activated, [])
+        self.assertEqual(sess.converse_handlers, [])
+        self.assertEqual(sess.active_handlers, [])
+
+    def test_converse_poll_reaches_the_activated_skill(self):
+        svc = ConverseService(bus=FakeBus(), config={})
+        sess = Session("named-activate-4")
+        self._request(svc, sess, "a.skill")
+        pings = []
+        svc.bus.emit = lambda m: pings.append(m.msg_type)
+        msg = _round("recognizer_loop:utterance", {"utterances": ["go north"]},
+                     sess)
+        with patch("ovos_core.intent_services.converse_service.Event") as ev:
+            ev.return_value = MagicMock()
+            svc._collect_converse_skills(msg)
+        close_round(msg)
+        self.assertIn("a.skill.converse.ping", pings)
+
+    def test_deactivate_after_request_clears_both_lists(self):
+        svc = ConverseService(bus=FakeBus(), config={})
+        sess = Session("named-activate-5")
+        self._request(svc, sess, "a.skill")
+        msg = _round("intent.service.skills.deactivate",
+                     {"skill_id": "a.skill"}, sess)
+        svc.deactivate_skill("a.skill", "a.skill", msg)
+        close_round(msg)
+        self.assertEqual(sess.converse_handlers, [])
+        self.assertEqual(sess.active_handlers, [])
+
+
 # ---------------------------------------------------------------------------
 # _deactivate_allowed / deactivate_skill
 # ---------------------------------------------------------------------------
