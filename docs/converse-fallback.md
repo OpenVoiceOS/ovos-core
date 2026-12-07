@@ -3,7 +3,7 @@
 covers: how the converse and fallback pipeline plugins pick a skill
 source: ovos_core/intent_services/converse_service.py, ovos_core/intent_services/fallback_service.py
 generated: no
-verify: python3 docs/check_page.py docs/converse-fallback.md ovos_workshop.skills.ovos skills.converse.response_timeout
+verify: python3 docs/check_page.py docs/converse-fallback.md ovos_workshop.skills.ovos ovos.converse.active.list ovos.converse.active.list.response skills.converse.response_timeout
 see: skill-installer.md
 -->
 
@@ -52,6 +52,13 @@ The lock lasts while `session.response_mode["expires_at"]` is a number later tha
 | `skill.converse.get_response.enable` | `handle_get_response_enable` |
 | `skill.converse.get_response.disable` | `handle_get_response_disable` |
 | `converse:skill` | `handle_converse` |
+| `ovos.converse.active.list` | `handle_converse_active_list` |
+
+`ovos.converse.active.list` is an observer request (OVOS-CONVERSE-1 §6.1).
+`ConverseService` prunes the `converse_handlers` of the request's session by the
+TTL, then replies on `ovos.converse.active.list.response`. The reply data holds
+`converse_handlers`, a list of `{skill_id, activated_at}`. The reply context
+names the session that the list describes.
 
 ### Broadcast Contest Poll (OVOS-CONVERSE-1 §4.2)
 

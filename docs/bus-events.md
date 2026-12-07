@@ -3,7 +3,7 @@
 covers: each bus message that ovos-core sends or handles
 source: ovos_core/intent_services/service.py, ovos_core/skill_manager.py, ovos_core/skill_installer.py
 generated: no
-verify: python3 docs/check_page.py docs/bus-events.md dig_for_message gui.page.show recognizer_loop:utterance skillmanager.rescan.response
+verify: python3 docs/check_page.py docs/bus-events.md dig_for_message gui.page.show recognizer_loop:utterance skillmanager.rescan.response ovos.converse.active.list ovos.converse.active.list.response
 see: performance-metrics.md
 -->
 
@@ -64,6 +64,8 @@ All events use the OVOS `Message` format: `{type, data, context}`.
 | `{skill_id}.converse.request` | core → skill | Ask a skill to handle converse |
 | `skill.converse.get_response.enable` | skill → core | Lock converse to this skill (during `get_response`) |
 | `skill.converse.get_response.disable` | skill → core | Release converse lock |
+| `ovos.converse.active.list` | observer → core | Request a snapshot of the session's `converse_handlers` |
+| `ovos.converse.active.list.response` | core → observer | Reply with `converse_handlers`, a list of `{skill_id, activated_at}` |
 
 ## Fallback
 
