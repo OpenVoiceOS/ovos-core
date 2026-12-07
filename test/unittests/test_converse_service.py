@@ -1078,7 +1078,7 @@ class TestConverseActiveList(unittest.TestCase):
 
     def test_request_without_session_answers_for_the_default_session(self):
         svc, bus, replies = self._service()
-        default = SessionManager.default_session
+        default = SessionManager.get_default_session()
         saved = list(default.converse_handlers)
         stamp = time.time()
         default.converse_handlers = [
@@ -1090,7 +1090,46 @@ class TestConverseActiveList(unittest.TestCase):
 
         self.assertEqual(replies[0].data["converse_handlers"],
                          [{"skill_id": "default.skill", "activated_at": stamp}])
+        self.assertEqual(replies[0].data,
+                         {"converse_handlers": [{"skill_id": "default.skill",
+                                                 "activated_at": stamp}]})
         self.assertEqual(replies[0].context["session"]["session_id"], "default")
+
+    def test_named_session_without_open_round_answers_from_the_carrier(self):
+        svc, bus, replies = self._service()
+        now = time.time()
+        default = SessionManager.get_default_session()
+        saved = list(default.converse_handlers)
+        default.converse_handlers = [
+            {"skill_id": "default.skill", "activated_at": now}]
+        sess = Session("active-list-no-round")
+        sess.converse_handlers = [
+            {"skill_id": "b.skill", "activated_at": now - 5},
+            {"skill_id": "stale.skill", "activated_at": now - 500},
+            {"skill_id": "a.skill", "activated_at": now - 20},
+        ]
+        try:
+            bus.emit(Message("ovos.converse.active.list", {},
+                             {"session": sess.serialize()}))
+        finally:
+            default.converse_handlers = saved
+
+        self.assertEqual(replies[0].data, {"converse_handlers": [
+            {"skill_id": "b.skill", "activated_at": now - 5},
+            {"skill_id": "a.skill", "activated_at": now - 20}]})
+        self.assertEqual(replies[0].context["session"]["session_id"],
+                         "active-list-no-round")
+
+    def test_reply_swaps_source_and_destination(self):
+        svc, bus, replies = self._service()
+        sess = Session("active-list-route")
+        msg = _round("ovos.converse.active.list", {}, sess)
+        msg.context.update({"source": "observer", "destination": "orchestrator"})
+        bus.emit(msg)
+        close_round(msg)
+
+        self.assertEqual(replies[0].context["source"], "orchestrator")
+        self.assertEqual(replies[0].context["destination"], "observer")
 
     def test_open_response_mode_holder_stays_past_the_ttl(self):
         svc, bus, replies = self._service()
