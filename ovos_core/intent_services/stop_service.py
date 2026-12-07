@@ -15,6 +15,7 @@ from ovos_utils.fakebus import FakeBus
 from ovos_utils.log import LOG
 from ovos_utils.parse import match_one
 
+from ovos_core.intent_services.converse_service import valid_handler_ids
 from ovos_core.intent_services.stop_service_legacy import _LegacyStopBridge
 from ovos_core.version import VERSION_MAJOR
 
@@ -144,7 +145,7 @@ class StopService(ConfidenceMatcherPipeline):
         want_stop = []
         skill_ids = []
 
-        active_skills = self._stop_candidates(message)
+        active_skills = valid_handler_ids(self._stop_candidates(message))
 
         if not active_skills:
             return want_stop

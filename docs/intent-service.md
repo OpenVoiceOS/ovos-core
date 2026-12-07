@@ -58,6 +58,10 @@ When a pipeline stage returns a match (`IntentHandlerMatch`):
 4. Emit `{skill_id}.activate` for the skill's callback
 5. Emit the reply: the skill's intent handler receives it
 
+A match whose `match_type` is not a valid OVOS-MSG-1 §2.1 `type` is discarded with a warning, as if the
+stage had declined, and the pipeline goes on to the next stage. A skill id that is not a valid topic segment
+(or holds `:`) is left out of the converse and stop pings, and `intent.service.skills.activate` refuses it.
+
 ## Intent Query API
 
 External tools can query the pipeline without triggering a skill:

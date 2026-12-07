@@ -23,7 +23,7 @@ dependencies = [
     "ovos-config>=2.1.4a5",
     "ovos-workshop>=9.6.9a1",
     "rapidfuzz>=3.6,<4.0",
-    "ovos-spec-tools[langcodes]>=1.19.1a1",
+    "ovos-spec-tools[langcodes]>=1.20.0a1",
 ]
 
 [project.urls]
