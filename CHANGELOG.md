@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.22a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.22a1) (2026-12-07)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.21a1...3.7.22a1)
+
+**Fixed bugs:**
+
+- The converse plugin delivers to an expired response window, and a non-number expires\_at raises \(CONVERSE-1 §4.1\) [\#1104](https://github.com/OpenVoiceOS/ovos-core/issues/1104)
+
+**Merged pull requests:**
+
+- fix: the converse plugin gives the utterance to the holder of an open response window only [\#1106](https://github.com/OpenVoiceOS/ovos-core/pull/1106) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.21a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.21a1) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.20a1...3.7.21a1)
@@ -538,15 +550,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
-
-## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
 
 ## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+
+## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
