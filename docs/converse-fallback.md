@@ -3,7 +3,7 @@
 covers: how the converse and fallback pipeline plugins pick a skill
 source: ovos_core/intent_services/converse_service.py, ovos_core/intent_services/fallback_service.py
 generated: no
-verify: python3 docs/check_page.py docs/converse-fallback.md ovos_workshop.skills.ovos
+verify: python3 docs/check_page.py docs/converse-fallback.md ovos_workshop.skills.ovos skills.converse.response_timeout
 see: skill-installer.md
 -->
 
@@ -40,7 +40,7 @@ During `skill.get_response`, the skill temporarily holds the converse channel:
 - `skill.converse.get_response.enable` → lock converse to this skill
 - `skill.converse.get_response.disable` → release lock
 
-The lock lasts while `session.response_mode["expires_at"]` is a number later than the current time. After that time, or when the value is not a number, the skill takes part in the converse poll like each other active skill and receives no `get_response` utterance.
+The lock lasts while `session.response_mode["expires_at"]` is a number later than the current time. After that time, or when the value is not a number, the skill takes part in the converse poll like each other active skill and receives no `get_response` utterance. The window lasts `skills.converse.response_timeout` seconds (default 300, read by ovos-bus-client) from the `enable` message, and one `get_response()` call sends one `enable` message. An answer that arrives later in the same call goes to intent matching.
 
 ### Bus Events Handled
 
