@@ -104,10 +104,9 @@ class TestAdaptIntent(TestCase):
                             data={},
                             context={"skill_id": self.skill_id}),
                 # PIPELINE-1 §9.2: matched notification, before the dispatch.
-                # intent_name carries the full <skill_id>:<intent_name> match_type.
                     Message(INTENT_MATCHED,
                             data={"skill_id": self.skill_id,
-                                  "intent_name": f"{self.skill_id}:HelloWorldIntent",
+                                  "intent_name": "HelloWorldIntent",
                                   "utterance": "hello world",
                                   "lang": session.lang},
                             context={"skill_id": self.skill_id}),
