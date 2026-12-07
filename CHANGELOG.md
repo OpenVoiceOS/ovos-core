@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.23a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.23a1) (2026-12-07)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.22a1...3.7.23a1)
+
+**Fixed bugs:**
+
+- ovos.intent.matched carries the full dispatch name in intent\_name \(PIPELINE-1 §9.2\) [\#1102](https://github.com/OpenVoiceOS/ovos-core/issues/1102)
+
+**Merged pull requests:**
+
+- fix: ovos.intent.matched carries the bare intent name \(OVOS-PIPELINE-1 §9.2\) [\#1110](https://github.com/OpenVoiceOS/ovos-core/pull/1110) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.22a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.22a1) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.21a1...3.7.22a1)
@@ -355,10 +367,6 @@
 ## [3.7.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.0a1) (2026-09-18)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.6.2a3...3.7.0a1)
-
-**Merged pull requests:**
-
-- feat: bound each pipeline match call and give each plugin its own workers [\#1003](https://github.com/OpenVoiceOS/ovos-core/pull/1003) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.6.2a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.6.2a3) (2026-09-18)
 
