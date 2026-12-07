@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.25a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.25a1) (2026-12-07)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.24a2...3.7.25a1)
+
+**Merged pull requests:**
+
+- fix: an allowed activation request makes the skill a converse candidate [\#1119](https://github.com/OpenVoiceOS/ovos-core/pull/1119) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.24a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.24a2) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.24a1...3.7.24a2)
@@ -377,10 +385,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.1a1...3.7.1a2)
 
-**Merged pull requests:**
-
-- translate\(kab\): update global\_stop.voc [\#1013](https://github.com/OpenVoiceOS/ovos-core/pull/1013) ([ovos-localize[bot]](https://github.com/apps/ovos-localize))
-
 ## [3.7.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.1a1) (2026-09-25)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.0a2...3.7.1a1)
@@ -579,15 +583,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
-
-## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
 
 ## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+
+## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
