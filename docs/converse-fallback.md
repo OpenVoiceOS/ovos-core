@@ -124,7 +124,7 @@ Each stage pings its fallback skills and waits for their answers. The wait ends 
 | `poll_timeout` | Ceiling in seconds for every stage | `0.5` |
 | `stage_poll_timeouts` | Object with the optional keys `high`, `medium` and `low`. A key overrides `poll_timeout` for that stage | none |
 
-A value that is not a positive finite number is ignored, with one warning in the log for each key and value. A stage key then uses `poll_timeout`, and `poll_timeout` then uses 0.5. A `stage_poll_timeouts` value that is not an object is ignored in the same way. The service reads both keys from the config dict that it holds at each poll.
+A value that is not a positive finite number is ignored, with one warning in the log for each key and value. A stage key then uses `poll_timeout`, and `poll_timeout` then uses 0.5. A `stage_poll_timeouts` value that is not an object is ignored in the same way. The service reads both keys at each poll.
 
 ```json
 {

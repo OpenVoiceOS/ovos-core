@@ -133,5 +133,17 @@ class TestPollCeiling(unittest.TestCase):
             self.assertEqual(log.warning.call_count, 2)
 
 
+class TestPollCeilingOfTheLoadedPlugin(unittest.TestCase):
+    def test_skills_block_sets_the_ceiling_of_a_plugin_loaded_by_the_factory(self):
+        from ovos_plugin_manager.pipeline import OVOSPipelineFactory
+        conf = {"skills": {"fallbacks": {"poll_timeout": 1.5,
+                                         "stage_poll_timeouts": {"low": 5.0}}}}
+        with patch("ovos_plugin_manager.pipeline.Configuration", return_value=conf), \
+                patch("ovos_core.intent_services.fallback_service.Configuration", return_value=conf):
+            svc = OVOSPipelineFactory.load_plugin("ovos-fallback-pipeline-plugin", bus=FakeBus())
+        self.assertEqual(svc._poll_timeout("low"), 5.0)
+        self.assertEqual(svc._poll_timeout("high"), 1.5)
+
+
 if __name__ == "__main__":
     unittest.main()
