@@ -390,6 +390,7 @@ class IntentService:
         workers = self._match_workers(pipe_id)
         if self._match_lock is None:
             self._match_lock = Lock()
+        # check and submit in one step, or a burst of arrivals all pass the check and queue past the pool
         with self._match_lock:
             busy = self._match_busy_workers(pipe_id)
             if busy >= workers:
@@ -519,7 +520,8 @@ class IntentService:
         live = round_session(dispatch_msg)
         carried_id = resolve_session_id(carrier)
         if carried_id != live.resolved_session_id():
-            # §2.6 scopes the sync to the round's own session
+            # §2.6 scopes the sync to the round's own session; folding another one's
+            # state would write it into this session
             LOG.error(f"done-signal for the round on "
                       f"'{live.resolved_session_id()}' carries session "
                       f"'{carried_id}'; not syncing it")
@@ -567,7 +569,8 @@ class IntentService:
             for skill_id in self._deactivations.pop(live.session_id, None) or []:
                 if live.is_active(skill_id):
                     live.deactivate_skill(skill_id)
-                # CONVERSE-1 §2.1: a self-deactivation also leaves converse_handlers
+                # CONVERSE-1 §2.1: a self-deactivation also leaves converse_handlers; re-applied
+                # here like the active_handlers removal so it survives to the round's close
                 live.remove_converse_handler(skill_id)
             msg.context["session"] = live.serialize()
         self.bus.emit(msg)
