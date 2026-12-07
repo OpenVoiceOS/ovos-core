@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import math
 import operator
 import threading
 import time
@@ -55,6 +56,7 @@ class FallbackService(ConfidenceMatcherPipeline):
         # bus handler threads change the registry while a match reads it, so
         # every read takes a snapshot under this lock
         self._registry_lock = threading.Lock()
+        self._warned: set = set()  # (config key, repr(value)) pairs already logged
         # skill_id -> (start_handler, response_handler) wired for the
         # done-signal translation, so they can be removed on deregister
         self._lifecycle_handlers: Dict[str, Tuple[Callable, Callable]] = {}
@@ -174,17 +176,30 @@ class FallbackService(ConfidenceMatcherPipeline):
         return True
 
     def _poll_timeout(self, stage: Optional[str]) -> float:
-        """Ceiling in seconds of one poll: ``stage_poll_timeouts.<stage>``, else ``poll_timeout``."""
-        stage_values = self.config.get("stage_poll_timeouts") or {}
-        if stage in stage_values:
-            key, value = f"stage_poll_timeouts.{stage}", stage_values[stage]
-        else:
-            key, value = "poll_timeout", self.config.get("poll_timeout", DEFAULT_POLL_TIMEOUT)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
-            LOG.warning(f"fallback config '{key}' is {value!r}, not a positive number of "
-                        f"seconds; using {DEFAULT_POLL_TIMEOUT}")
-            return DEFAULT_POLL_TIMEOUT
-        return value
+        """Ceiling in seconds of one poll: ``stage_poll_timeouts.<stage>``, else ``poll_timeout``, else the default.
+
+        A value that is not a positive finite number is ignored. Each warning is logged once per key and value.
+        """
+        def valid(key, value, table=False):
+            if table:
+                ok = isinstance(value, dict)
+            else:
+                ok = isinstance(value, (int, float)) and not isinstance(value, bool) \
+                    and math.isfinite(value) and value > 0
+            if not ok and (key, repr(value)) not in self._warned:
+                self._warned.add((key, repr(value)))
+                LOG.warning(f"fallback config '{key}' is {value!r}, not "
+                            f"{'an object' if table else 'a positive finite number of seconds'}; "
+                            f"ignoring it")
+            return ok
+
+        stages = self.config.get("stage_poll_timeouts", {})
+        if not valid("stage_poll_timeouts", stages, table=True):
+            stages = {}
+        if stage in stages and valid(f"stage_poll_timeouts.{stage}", stages[stage]):
+            return stages[stage]
+        value = self.config.get("poll_timeout", DEFAULT_POLL_TIMEOUT)
+        return value if valid("poll_timeout", value) else DEFAULT_POLL_TIMEOUT
 
     def _collect_fallback_skills(self, message: Message,
                                  fb_range: Optional[FallbackRange] = None,

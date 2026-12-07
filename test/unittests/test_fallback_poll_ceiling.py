@@ -21,6 +21,7 @@ def _service(config) -> FallbackService:
     svc.registered_fallbacks = {SKILL: 95}
     svc._session_fallbacks = {}
     svc._lifecycle_handlers = {}
+    svc._warned = set()
     svc._fallback_response_event = threading.Event()
     return svc
 
@@ -83,18 +84,53 @@ class TestPollCeiling(unittest.TestCase):
         self.assertEqual(found, [SKILL])
         self.assertLess(elapsed, 0.5)
 
-    def test_bad_values_give_the_default_and_a_warning(self):
-        for bad in ("fast", -1, 0, True, None):
-            svc = _service({"poll_timeout": bad})
-            with patch("ovos_core.intent_services.fallback_service.LOG") as log:
-                self.assertEqual(svc._poll_timeout("low"), 0.5, bad)
-            log.warning.assert_called_once()
-            self.assertIn("'poll_timeout'", log.warning.call_args[0][0])
-            svc = _service({"stage_poll_timeouts": {"low": bad}})
-            with patch("ovos_core.intent_services.fallback_service.LOG") as log:
-                self.assertEqual(svc._poll_timeout("low"), 0.5, bad)
-            log.warning.assert_called_once()
-            self.assertIn("'stage_poll_timeouts.low'", log.warning.call_args[0][0])
+    def _ceiling(self, config, stage="low"):
+        """Returns the ceiling and the messages of the warnings that the call logged."""
+        svc = _service(config)
+        with patch("ovos_core.intent_services.fallback_service.LOG") as log:
+            ceiling = svc._poll_timeout(stage)
+        return ceiling, [c[0][0] for c in log.warning.call_args_list]
+
+    def test_bad_poll_timeout_gives_the_default_and_a_warning(self):
+        for bad in ("fast", -1, 0, True, None, float("inf"), float("-inf"), float("nan")):
+            ceiling, warnings = self._ceiling({"poll_timeout": bad})
+            self.assertEqual(ceiling, 0.5, bad)
+            self.assertEqual(len(warnings), 1, bad)
+            self.assertIn("'poll_timeout'", warnings[0])
+
+    def test_bad_stage_value_falls_to_poll_timeout(self):
+        for bad in ("fast", -1, 0, True, None, float("inf"), float("-inf"), float("nan")):
+            ceiling, warnings = self._ceiling(
+                {"poll_timeout": 1.5, "stage_poll_timeouts": {"low": bad}})
+            self.assertEqual(ceiling, 1.5, bad)
+            self.assertEqual(len(warnings), 1, bad)
+            self.assertIn("'stage_poll_timeouts.low'", warnings[0])
+
+    def test_null_stage_value_uses_poll_timeout_of_two(self):
+        ceiling, warnings = self._ceiling(
+            {"poll_timeout": 2, "stage_poll_timeouts": {"low": None}})
+        self.assertEqual(ceiling, 2)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'stage_poll_timeouts.low'", warnings[0])
+
+    def test_stage_table_that_is_not_an_object_is_ignored(self):
+        for bad in (5, "slow", ["low"]):
+            ceiling, warnings = self._ceiling(
+                {"poll_timeout": 1.5, "stage_poll_timeouts": bad})
+            self.assertEqual(ceiling, 1.5, bad)
+            self.assertEqual(len(warnings), 1, bad)
+            self.assertIn("'stage_poll_timeouts'", warnings[0])
+
+    def test_each_warning_is_logged_once_per_key_and_value(self):
+        svc = _service({"poll_timeout": "fast"})
+        with patch("ovos_core.intent_services.fallback_service.LOG") as log:
+            for stage in ("high", "medium", "low"):
+                self.assertEqual(svc._poll_timeout(stage), 0.5)
+            self.assertEqual(log.warning.call_count, 1)
+            svc.config["poll_timeout"] = -1
+            svc._poll_timeout("high")
+            svc._poll_timeout("low")
+            self.assertEqual(log.warning.call_count, 2)
 
 
 if __name__ == "__main__":
