@@ -47,7 +47,7 @@ class FallbackService(ConfidenceMatcherPipeline):
 
     def __init__(self, bus: Optional[Union[MessageBusClient, FakeBus]] = None,
                  config: Optional[Dict] = None) -> None:
-        config = config if config is not None else Configuration().get("skills", {}).get("fallbacks", {})
+        config = config or Configuration().get("skills", {}).get("fallbacks", {})
         super().__init__(bus, config)
         self.registered_fallbacks: Dict[str, int] = {}  # skill_id: priority
         # FALLBACK-1 3.4: per-session registrations, keyed by session id. A session

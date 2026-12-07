@@ -99,6 +99,8 @@ Fallback skills handle utterances that nothing else could match. They register w
 | `fallback_medium` | 50–89 |
 | `fallback_low` | 90–100+ |
 
+The fallback plugin reads the block `skills.fallbacks`. A config under `intents.ovos-fallback-pipeline-plugin` that is not empty takes the place of that block.
+
 Priority overrides can be set in config:
 
 ```json
@@ -156,7 +158,7 @@ Controlled by `FallbackMode` from `ovos-workshop`:
 **Pipeline plugin ID:** `ovos-stop-pipeline-plugin`
 **Stage names:** `stop_high`, `stop_medium`, `stop_low`
 
-Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop request in priority order. Configured under `skills.stop` in `mycroft.conf`.
+Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop request in priority order. Configured under `skills.stop` in `mycroft.conf`. A config under `intents.ovos-stop-pipeline-plugin` that is not empty takes the place of that block.
 
 On the medium and low tiers, an utterance that reaches `min_conf` and contains global-stop vocabulary gives the global stop. A session that blacklists the global stop intent (OVOS-STOP-1 section 6.3) or the stop plugin (OVOS-PIPELINE-1 section 5.3) gets no global stop from the plugin on any tier, and runs the cascade on the medium and low tiers instead.
 

@@ -104,7 +104,7 @@ class _LegacyStopBridge:
             return
         intent_name = message.data.get("intent_name") or ""
         utterance_id = message.context.get("utterance_id")
-        if utterance_id and (intent_name.endswith(":global_stop") or intent_name.endswith(":stop")):
+        if utterance_id and intent_name in ("global_stop", "stop"):
             self._pending[utterance_id] = (intent_name, message.data.get("skill_id"))
 
     def _on_handler_start(self, message: Message) -> None:
@@ -128,7 +128,7 @@ class _LegacyStopBridge:
                 f"{_LEGACY_BRIDGE_REMOVAL_VERSION}. Migrate skills to consume "
                 "'<skill_id>:stop' and 'ovos.stop' directly.")
         self.bus.emit(self._forward_legacy(message, f"{self.LEGACY_SKILL_ID}.activate"))
-        if intent_name.endswith(":global_stop"):
+        if intent_name == "global_stop":
             self.bus.emit(self._forward_legacy(message, "stop:global"))
         else:
             self.bus.emit(self._forward_legacy(message, "stop:skill", {"skill_id": skill_id}))
