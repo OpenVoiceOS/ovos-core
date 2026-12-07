@@ -40,6 +40,8 @@ During `skill.get_response`, the skill temporarily holds the converse channel:
 - `skill.converse.get_response.enable` → lock converse to this skill
 - `skill.converse.get_response.disable` → release lock
 
+The lock lasts while `session.response_mode["expires_at"]` is a number later than the current time. After that time, or when the value is not a number, the skill takes part in the converse poll like each other active skill and receives no `get_response` utterance.
+
 ### Bus Events Handled
 
 | Event | Handler |

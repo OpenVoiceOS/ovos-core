@@ -348,6 +348,83 @@ class TestCollectConverseSkills(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# response window (OVOS-CONVERSE-1 §2.2, §3.2, §4.1)
+# ---------------------------------------------------------------------------
+
+def _wire_session(expires_at) -> Session:
+    """A session with skill_a active and a response_mode as the wire carries it."""
+    sess = Session("s")
+    sess.activate_skill("skill_a")
+    sess.response_mode = {"skill_id": "skill_a", "expires_at": expires_at}
+    return Session.deserialize(sess.serialize())
+
+
+def _match(sess: Session):
+    svc = _make_service()
+    with patch.object(ConverseService, "get_active_skills", return_value=["skill_a"]), \
+         patch("ovos_core.intent_services.converse_service.SessionManager.get",
+               return_value=sess):
+        return svc.match(["hello"], "en-US", Message("test", context={}))
+
+
+class TestResponseWindow(unittest.TestCase):
+    def test_open_window_delivers_to_holder(self):
+        result = _match(_wire_session(time.time() + 60))
+        self.assertIsNotNone(result)
+        self.assertEqual(result.match_type, "skill_a.converse.get_response")
+
+    def test_expired_window_gives_no_delivery(self):
+        result = _match(_wire_session(time.time() - 1))
+        self.assertIsNone(result)
+
+    def test_malformed_expires_at_gives_no_delivery_and_no_raise(self):
+        for value in ("soon", [1], {"t": 1}):
+            with self.subTest(expires_at=value):
+                self.assertIsNone(_match(_wire_session(value)))
+
+    def test_expired_holder_takes_part_in_the_poll(self):
+        for value in (time.time() - 1, "soon"):
+            with self.subTest(expires_at=value):
+                svc = _make_service()
+                svc.bus.on = MagicMock()
+                svc.bus.remove = MagicMock()
+                svc.bus.emit = MagicMock()
+                with patch.object(ConverseService, "get_active_skills",
+                                  return_value=["skill_a"]), \
+                     patch("ovos_core.intent_services.converse_service.Event") as MockEvent:
+                    MockEvent.return_value = MagicMock()
+                    svc._collect_converse_skills(Message("test"), session=_wire_session(value))
+                emitted = [c[0][0].msg_type for c in svc.bus.emit.call_args_list]
+                self.assertTrue(any("skill_a" in t for t in emitted))
+
+    def test_open_holder_stays_out_of_the_poll(self):
+        svc = _make_service()
+        svc.bus.on = MagicMock()
+        svc.bus.remove = MagicMock()
+        svc.bus.emit = MagicMock()
+        with patch.object(ConverseService, "get_active_skills", return_value=["skill_a"]):
+            result = svc._collect_converse_skills(
+                Message("test"), session=_wire_session(time.time() + 60))
+        self.assertEqual(result, [])
+        svc.bus.emit.assert_not_called()
+
+    def test_prune_keeps_open_holder_and_drops_expired_holder(self):
+        for expires_at, kept in ((time.time() + 60, True), (time.time() - 1, False),
+                                 ("soon", False)):
+            with self.subTest(expires_at=expires_at):
+                svc = _make_service()
+                svc.config = {"timeout": 60}
+                sess = Session("s")
+                sess.add_converse_handler("skill_a", activated_at=time.time() - 120)
+                sess.response_mode = {"skill_id": "skill_a", "expires_at": expires_at}
+                sess = Session.deserialize(sess.serialize())
+                with patch("ovos_core.intent_services.converse_service.SessionManager.get",
+                           return_value=sess):
+                    svc._prune_converse_handlers(Message("test"))
+                self.assertEqual("skill_a" in ConverseService.get_active_skills(session=sess), kept)
+
+
+# ---------------------------------------------------------------------------
 # _activate_allowed / activate_skill
 # ---------------------------------------------------------------------------
 
