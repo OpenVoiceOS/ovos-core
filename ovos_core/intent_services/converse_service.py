@@ -9,7 +9,7 @@ from ovos_bus_client.session import SessionManager, Session
 from ovos_config.config import Configuration
 from ovos_utils import flatten_list
 from ovos_utils.fakebus import FakeBus
-from ovos_spec_tools import standardize_lang
+from ovos_spec_tools import SpecMessage, standardize_lang
 from ovos_utils.log import LOG
 
 from ovos_plugin_manager.templates.pipeline import PipelinePlugin, IntentHandlerMatch
@@ -41,6 +41,7 @@ class ConverseService(PipelinePlugin):
         self.bus.on("skill.converse.get_response.enable", self.handle_get_response_enable)
         self.bus.on("skill.converse.get_response.disable", self.handle_get_response_disable)
         self.bus.on("converse:skill", self.handle_converse)
+        self.bus.on(SpecMessage.CONVERSE_ACTIVE_LIST, self.handle_converse_active_list)
 
     def handle_converse(self, message: Message):
         """Send the utterance to ``skill_id``'s converse handler and report its lifecycle."""
@@ -434,6 +435,14 @@ class ConverseService(PipelinePlugin):
         self.bus.emit(message.reply("intent.service.active_skills.reply",
                                     {"skills": self.get_active_skills(message)}))
 
+    def handle_converse_active_list(self, message: Message):
+        """Reply with the pruned ``converse_handlers`` of the request's session (OVOS-CONVERSE-1 §6.1)."""
+        self._prune_converse_handlers(message)
+        handlers = [{"skill_id": h["skill_id"], "activated_at": h["activated_at"]}
+                    for h in round_session(message).converse_handlers]
+        self.bus.emit(message.reply(SpecMessage.CONVERSE_ACTIVE_LIST_RESPONSE,
+                                    {"converse_handlers": handlers}))
+
     def shutdown(self) -> None:
         self.bus.remove("converse:skill", self.handle_converse)
         self.bus.remove('intent.service.skills.deactivate', self.handle_deactivate_skill_request)
@@ -441,3 +450,4 @@ class ConverseService(PipelinePlugin):
         self.bus.remove('intent.service.active_skills.get', self.handle_get_active_skills)
         self.bus.remove("skill.converse.get_response.enable", self.handle_get_response_enable)
         self.bus.remove("skill.converse.get_response.disable", self.handle_get_response_disable)
+        self.bus.remove(SpecMessage.CONVERSE_ACTIVE_LIST, self.handle_converse_active_list)
