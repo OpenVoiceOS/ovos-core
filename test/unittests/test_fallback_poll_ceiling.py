@@ -121,6 +121,12 @@ class TestPollCeiling(unittest.TestCase):
             self.assertEqual(len(warnings), 1, bad)
             self.assertIn("'stage_poll_timeouts'", warnings[0])
 
+    def test_an_int_too_large_for_a_float_is_a_valid_ceiling(self):
+        huge = 10 ** 400
+        self.assertEqual(_service({"poll_timeout": huge})._poll_timeout("low"), huge)
+        self.assertEqual(
+            _service({"stage_poll_timeouts": {"low": huge}})._poll_timeout("low"), huge)
+
     def test_each_warning_is_logged_once_per_key_and_value(self):
         svc = _service({"poll_timeout": "fast"})
         with patch("ovos_core.intent_services.fallback_service.LOG") as log:

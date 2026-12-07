@@ -36,6 +36,7 @@ def _make_service(config=None) -> FallbackService:
         svc.registered_fallbacks = {}
         svc._session_fallbacks = {}
         svc._lifecycle_handlers = {}
+        svc._warned = set()
         svc._fallback_response_event = threading.Event()
         svc.bus.on("ovos.skills.fallback.register", svc.handle_register_fallback)
         svc.bus.on("ovos.skills.fallback.deregister", svc.handle_deregister_fallback)

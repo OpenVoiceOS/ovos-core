@@ -184,8 +184,9 @@ class FallbackService(ConfidenceMatcherPipeline):
             if table:
                 ok = isinstance(value, dict)
             else:
+                # a comparison, because math.isfinite raises on an int too large for a float
                 ok = isinstance(value, (int, float)) and not isinstance(value, bool) \
-                    and math.isfinite(value) and value > 0
+                    and 0 < value < math.inf
             if not ok and (key, repr(value)) not in self._warned:
                 self._warned.add((key, repr(value)))
                 LOG.warning(f"fallback config '{key}' is {value!r}, not "
