@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.20a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.20a1) (2026-12-07)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.19a1...3.7.20a1)
+
+**Merged pull requests:**
+
+- fix: skillmanager.keep logs "Couldn't find skill" only for an unknown skill [\#1075](https://github.com/OpenVoiceOS/ovos-core/pull/1075) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.19a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.19a1) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.18a1...3.7.19a1)
@@ -340,10 +348,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.6.2a1...3.6.2a2)
 
-**Merged pull requests:**
-
-- test: the fallback floor guard counts SpecMessage poll members [\#994](https://github.com/OpenVoiceOS/ovos-core/pull/994) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.6.2a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.6.2a1) (2026-09-17)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.6.1a1...3.6.2a1)
@@ -371,10 +375,6 @@
 ## [3.5.5a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.5a1) (2026-09-13)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.5.4a2...3.5.5a1)
-
-**Merged pull requests:**
-
-- fix: an unknown pipeline matcher warns once, not an error per utterance [\#993](https://github.com/OpenVoiceOS/ovos-core/pull/993) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.5.4a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.5.4a2) (2026-09-11)
 
