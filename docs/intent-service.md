@@ -45,7 +45,7 @@ When `intents.multilingual_matching` is `true` in config, if the primary languag
 
 ## Session Management
 
-Each utterance is associated with a `Session`. The default session expires and is reset automatically. Non-default sessions (e.g. from HiveMind clients) are updated but not reset. Session state (active skills, pipeline, blacklists) is serialised into every reply message under `context.session`.
+Each utterance is associated with a `Session`. The default session expires and is reset automatically. Non-default sessions (e.g. from HiveMind clients) are updated but not reset. Session state (active skills, pipeline, blacklists) is serialised into every reply message under `context.session`. The intent service owns the default-session store (OVOS-SESSION-2 §2.3): while it runs, `SessionManager.owns_default_session` is `True`, and a bus client of the process puts the stored default session on a Message that has no session, for example a `speak` that a skill starts by itself.
 
 ## Intent Match Emission
 
