@@ -27,6 +27,19 @@ from ovos_core.intent_services.working_session import round_session
 CONVERSE_HANDLER_TIMEOUT = 5 * 60
 
 
+def _response_holder(session: Session, now: Optional[float] = None) -> Optional[str]:
+    """The skill whose response window is open, or ``None`` (OVOS-CONVERSE-1 §2.2)."""
+    mode = session.response_mode
+    if not mode:
+        return None
+    expires_at = mode.get("expires_at")
+    now = now if now is not None else time.time()
+    # the value comes from the wire
+    if isinstance(expires_at, (int, float)) and expires_at > now:
+        return mode.get("skill_id")
+    return None
+
+
 class ConverseService(PipelinePlugin):
     """Intent Service handling conversational skills."""
 
@@ -246,7 +259,7 @@ class ConverseService(PipelinePlugin):
         session = session or round_session(message)
 
         # note: this is sorted by priority already
-        holder = session.response_holder()
+        holder = _response_holder(session)
         active_skills = [skill_id for skill_id in self.get_active_skills(message, session=session)
                          if skill_id != holder]
         if not active_skills:
@@ -327,7 +340,7 @@ class ConverseService(PipelinePlugin):
         def_timeout = self.config.get("timeout", 300)
         session = round_session(message)
         now = time.time()
-        holder = session.response_holder(now)
+        holder = _response_holder(session, now)
         session.converse_handlers = [
             h for h in session.converse_handlers
             if h["skill_id"] == holder
@@ -348,7 +361,7 @@ class ConverseService(PipelinePlugin):
             self._prune_converse_handlers(message)
 
             # note: this is sorted by priority already
-            holder = session.response_holder()
+            holder = _response_holder(session)
             gr_skills = [skill_id for skill_id in self.get_active_skills(message, session=session)
                          if skill_id == holder]
 
