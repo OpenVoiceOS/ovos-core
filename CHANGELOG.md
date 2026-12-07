@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.24a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.24a1) (2026-12-07)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.23a2...3.7.24a1)
+
+**Fixed bugs:**
+
+- The fallback poll window is a constant, a deployment cannot raise it \(FALLBACK-1 §6.1\) [\#1103](https://github.com/OpenVoiceOS/ovos-core/issues/1103)
+
+**Merged pull requests:**
+
+- fix: the fallback poll ceiling is a setting for each stage \(OVOS-FALLBACK-1 §6.1\) [\#1111](https://github.com/OpenVoiceOS/ovos-core/pull/1111) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.23a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.23a2) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.23a1...3.7.23a2)
@@ -304,8 +316,6 @@
 
 - test: drop the wuu case, linguatag no longer puts wuu near zh [\#1033](https://github.com/OpenVoiceOS/ovos-core/pull/1033) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - perf: start loading skills as soon as the intent service is ready [\#1026](https://github.com/OpenVoiceOS/ovos-core/pull/1026) ([goldyfruit](https://github.com/goldyfruit))
-- fix: a constraints pin protects its package however the line is written [\#1009](https://github.com/OpenVoiceOS/ovos-core/pull/1009) ([goldyfruit](https://github.com/goldyfruit))
-- fix: forget upgraded dependencies, not just the upgraded skill [\#1008](https://github.com/OpenVoiceOS/ovos-core/pull/1008) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [3.7.5a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a1) (2026-10-22)
 
@@ -374,7 +384,6 @@
 **Merged pull requests:**
 
 - docs: point the mode enums and common query at surfaces that exist [\#1010](https://github.com/OpenVoiceOS/ovos-core/pull/1010) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- fix: reload a plugin skill the installer upgraded in place [\#1007](https://github.com/OpenVoiceOS/ovos-core/pull/1007) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [3.7.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.0a1) (2026-09-18)
 
