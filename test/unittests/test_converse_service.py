@@ -1027,8 +1027,88 @@ class TestShutdown(unittest.TestCase):
             "intent.service.active_skills.get",
             "skill.converse.get_response.enable",
             "skill.converse.get_response.disable",
+            "ovos.converse.active.list",
         }
         self.assertEqual(removed, expected)
+
+
+# ---------------------------------------------------------------------------
+# ovos.converse.active.list (OVOS-CONVERSE-1 §6.1)
+# ---------------------------------------------------------------------------
+
+class TestConverseActiveList(unittest.TestCase):
+    """The orchestrator answers the observer snapshot request with the
+    post-prune ``converse_handlers`` of the request's session."""
+
+    def _service(self):
+        bus = FakeBus()
+        replies = []
+        bus.on("ovos.converse.active.list.response", replies.append)
+        svc = ConverseService(bus=bus, config={})
+        return svc, bus, replies
+
+    def test_reply_holds_only_live_entries_with_their_timestamps(self):
+        svc, bus, replies = self._service()
+        now = time.time()
+        sess = Session("active-list-ttl")
+        sess.converse_handlers = [
+            {"skill_id": "live.skill", "activated_at": now - 10},
+            {"skill_id": "stale.skill", "activated_at": now - 301},
+        ]
+        msg = _round("ovos.converse.active.list", {}, sess)
+        bus.emit(msg)
+        close_round(msg)
+
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0].data["converse_handlers"],
+                         [{"skill_id": "live.skill", "activated_at": now - 10}])
+
+    def test_reply_names_the_session_of_the_request(self):
+        svc, bus, replies = self._service()
+        sess = Session("active-list-session")
+        sess.converse_handlers = [
+            {"skill_id": "a.skill", "activated_at": time.time()}]
+        msg = _round("ovos.converse.active.list", {}, sess)
+        bus.emit(msg)
+        close_round(msg)
+
+        self.assertEqual(replies[0].msg_type, "ovos.converse.active.list.response")
+        self.assertEqual(replies[0].context["session"]["session_id"],
+                         "active-list-session")
+
+    def test_request_without_session_answers_for_the_default_session(self):
+        svc, bus, replies = self._service()
+        default = SessionManager.default_session
+        saved = list(default.converse_handlers)
+        stamp = time.time()
+        default.converse_handlers = [
+            {"skill_id": "default.skill", "activated_at": stamp}]
+        try:
+            bus.emit(Message("ovos.converse.active.list", {}, {}))
+        finally:
+            default.converse_handlers = saved
+
+        self.assertEqual(replies[0].data["converse_handlers"],
+                         [{"skill_id": "default.skill", "activated_at": stamp}])
+        self.assertEqual(replies[0].context["session"]["session_id"], "default")
+
+    def test_open_response_mode_holder_stays_past_the_ttl(self):
+        svc, bus, replies = self._service()
+        now = time.time()
+        sess = Session("active-list-holder")
+        sess.converse_handlers = [
+            {"skill_id": "holder.skill", "activated_at": now - 1000},
+            {"skill_id": "stale.skill", "activated_at": now - 1000},
+        ]
+        sess.response_mode = {"skill_id": "holder.skill",
+                              "expires_at": now + 60}
+        msg = _round("ovos.converse.active.list", {}, sess)
+        bus.emit(msg)
+        close_round(msg)
+
+        self.assertEqual(replies[0].data["converse_handlers"],
+                         [{"skill_id": "holder.skill",
+                           "activated_at": now - 1000}])
 
 
 class TestConverseHandlerLifecycle(unittest.TestCase):

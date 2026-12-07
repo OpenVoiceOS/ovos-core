@@ -50,6 +50,13 @@ During `skill.get_response`, the skill temporarily holds the converse channel:
 | `skill.converse.get_response.enable` | `handle_get_response_enable` |
 | `skill.converse.get_response.disable` | `handle_get_response_disable` |
 | `converse:skill` | `handle_converse` |
+| `ovos.converse.active.list` | `handle_converse_active_list` |
+
+`ovos.converse.active.list` is an observer request (OVOS-CONVERSE-1 §6.1).
+`ConverseService` prunes the `converse_handlers` of the request's session by the
+TTL, then replies on `ovos.converse.active.list.response`. The reply data holds
+`converse_handlers`, a list of `{skill_id, activated_at}`. The reply context
+names the session that the list describes.
 
 ### Broadcast Contest Poll (OVOS-CONVERSE-1 §4.2)
 

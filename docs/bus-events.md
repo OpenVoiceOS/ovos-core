@@ -64,6 +64,8 @@ All events use the OVOS `Message` format: `{type, data, context}`.
 | `{skill_id}.converse.request` | core → skill | Ask a skill to handle converse |
 | `skill.converse.get_response.enable` | skill → core | Lock converse to this skill (during `get_response`) |
 | `skill.converse.get_response.disable` | skill → core | Release converse lock |
+| `ovos.converse.active.list` | observer → core | Request a snapshot of the session's `converse_handlers` |
+| `ovos.converse.active.list.response` | core → observer | Reply with `converse_handlers`, a list of `{skill_id, activated_at}` |
 
 ## Fallback
 
