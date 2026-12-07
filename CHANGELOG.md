@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.21a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.21a1) (2026-12-07)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.20a1...3.7.21a1)
+
+**Fixed bugs:**
+
+- No component answers ovos.converse.active.list \(CONVERSE-1 §6.1\) [\#1101](https://github.com/OpenVoiceOS/ovos-core/issues/1101)
+
+**Merged pull requests:**
+
+- fix: the converse service answers ovos.converse.active.list \(OVOS-CONVERSE-1 §6.1\) [\#1105](https://github.com/OpenVoiceOS/ovos-core/pull/1105) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.20a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.20a1) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.19a1...3.7.20a1)
