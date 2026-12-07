@@ -115,6 +115,29 @@ Priority overrides can be set in config:
 }
 ```
 
+### Poll ceiling
+
+Each stage pings its fallback skills and waits for their answers. The wait ends when every registered skill has answered or when the ceiling passes. A skill that answers later is skipped. The ceiling is 0.5 seconds by default (OVOS-FALLBACK-1 §6.1). A deployment with a model-backed fallback skill must set a higher ceiling for the stage that skill runs in.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `poll_timeout` | Ceiling in seconds for every stage | `0.5` |
+| `stage_poll_timeouts` | Object with the optional keys `high`, `medium` and `low`. A key overrides `poll_timeout` for that stage | none |
+
+A value that is not a positive finite number is ignored, with one warning in the log for each key and value. A stage key then uses `poll_timeout`, and `poll_timeout` then uses 0.5. A `stage_poll_timeouts` value that is not an object is ignored in the same way. The service reads both keys at each poll.
+
+```json
+{
+  "skills": {
+    "fallbacks": {
+      "stage_poll_timeouts": {
+        "low": 5.0
+      }
+    }
+  }
+}
+```
+
 ### FallbackMode
 
 Controlled by `FallbackMode` from `ovos-workshop`:

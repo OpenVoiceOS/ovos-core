@@ -136,7 +136,7 @@ def test_selection_ranks_on_the_round_snapshot_not_the_live_registry():
 
     seen = {}
 
-    def poll(message, fb_range=None, registry=None):
+    def poll(message, fb_range=None, registry=None, stage=None):
         seen["round_registry"] = dict(registry or {})
         # the bus thread re-registers skill_a far out of range, right here
         _register(service, "skill_a", priority=999)

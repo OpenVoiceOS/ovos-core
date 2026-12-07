@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import math
 import operator
 import threading
 import time
@@ -31,6 +32,9 @@ from ovos_utils.log import LOG
 from ovos_workshop.permissions import FallbackMode
 
 FallbackRange = namedtuple('FallbackRange', ['start', 'stop'])
+
+#: OVOS-FALLBACK-1 6.1 recommended ceiling of one poll, in seconds
+DEFAULT_POLL_TIMEOUT = 0.5
 
 
 class FallbackService(ConfidenceMatcherPipeline):
@@ -52,6 +56,7 @@ class FallbackService(ConfidenceMatcherPipeline):
         # bus handler threads change the registry while a match reads it, so
         # every read takes a snapshot under this lock
         self._registry_lock = threading.Lock()
+        self._warned: set = set()  # (config key, repr(value)) pairs already logged
         # skill_id -> (start_handler, response_handler) wired for the
         # done-signal translation, so they can be removed on deregister
         self._lifecycle_handlers: Dict[str, Tuple[Callable, Callable]] = {}
@@ -170,13 +175,42 @@ class FallbackService(ConfidenceMatcherPipeline):
             return False
         return True
 
+    def _poll_timeout(self, stage: Optional[str]) -> float:
+        """Ceiling in seconds of one poll: ``stage_poll_timeouts.<stage>``, else ``poll_timeout``, else the default.
+
+        A value that is not a positive finite number is ignored. Each warning is logged once per key and value.
+        """
+        def valid(key, value, table=False):
+            if table:
+                ok = isinstance(value, dict)
+            else:
+                # a comparison, because math.isfinite raises on an int too large for a float
+                ok = isinstance(value, (int, float)) and not isinstance(value, bool) \
+                    and 0 < value < math.inf
+            if not ok and (key, repr(value)) not in self._warned:
+                self._warned.add((key, repr(value)))
+                LOG.warning(f"fallback config '{key}' is {value!r}, not "
+                            f"{'an object' if table else 'a positive finite number of seconds'}; "
+                            f"ignoring it")
+            return ok
+
+        stages = self.config.get("stage_poll_timeouts", {})
+        if not valid("stage_poll_timeouts", stages, table=True):
+            stages = {}
+        if stage in stages and valid(f"stage_poll_timeouts.{stage}", stages[stage]):
+            return stages[stage]
+        value = self.config.get("poll_timeout", DEFAULT_POLL_TIMEOUT)
+        return value if valid("poll_timeout", value) else DEFAULT_POLL_TIMEOUT
+
     def _collect_fallback_skills(self, message: Message,
                                  fb_range: Optional[FallbackRange] = None,
-                                 registry: Optional[Dict[str, int]] = None) -> List[str]:
+                                 registry: Optional[Dict[str, int]] = None,
+                                 stage: Optional[str] = None) -> List[str]:
         """Ping the fallback skills in ``fb_range``; returns the ones that want the utterance.
 
         ``registry`` is the round's snapshot. The caller scores against the
         same one, so a skill that re-registers mid-round keeps its old priority.
+        ``stage`` (``high``, ``medium`` or ``low``) selects the poll ceiling.
         """
         if fb_range is None:
             fb_range = FallbackRange(0, 100)
@@ -236,8 +270,9 @@ class FallbackService(ConfidenceMatcherPipeline):
             self.bus.emit(message.forward("ovos.skills.fallback.ping",
                                           message.data))
             start = time.time()
+            ceiling = self._poll_timeout(stage)
             while not all(s in skill_ids for s in registry) \
-                    and time.time() - start <= 0.5:
+                    and time.time() - start <= ceiling:
                 self._fallback_response_event.clear()
                 self._fallback_response_event.wait(0.02)
 
@@ -245,7 +280,8 @@ class FallbackService(ConfidenceMatcherPipeline):
         return fallback_skills
 
     def _fallback_range(self, utterances: List[str], lang: str,
-                        message: Message, fb_range: FallbackRange) -> Optional[IntentHandlerMatch]:
+                        message: Message, fb_range: FallbackRange,
+                        stage: Optional[str] = None) -> Optional[IntentHandlerMatch]:
         """Return a Match for the best fallback skill registered in ``fb_range``, or None."""
         lang = standardize_lang(lang)
         # we call flatten in case someone is sending the old style list of tuples
@@ -257,7 +293,7 @@ class FallbackService(ConfidenceMatcherPipeline):
         # taken before the poll, so the ping filter and the scoring read the same registry
         registry = self._fallback_registry_snapshot(sess.session_id)
         available_skills = self._collect_fallback_skills(message, fb_range,
-                                                         registry=registry)
+                                                         registry=registry, stage=stage)
         fallbacks = [(k, v) for k, v in registry.items()
                      if k in available_skills]
         sorted_handlers = sorted(fallbacks, key=operator.itemgetter(1))
@@ -284,17 +320,17 @@ class FallbackService(ConfidenceMatcherPipeline):
     def match_high(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
         """High confidence/quality matchers."""
         return self._fallback_range(utterances, lang, message,
-                                    FallbackRange(0, 5))
+                                    FallbackRange(0, 5), "high")
 
     def match_medium(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
         """General fallbacks."""
         return self._fallback_range(utterances, lang, message,
-                                    FallbackRange(5, 90))
+                                    FallbackRange(5, 90), "medium")
 
     def match_low(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
         """Low prio fallbacks with general matching such as chat-bot."""
         return self._fallback_range(utterances, lang, message,
-                                    FallbackRange(90, 101))
+                                    FallbackRange(90, 101), "low")
 
     def shutdown(self) -> None:
         for skill_id in list(self._lifecycle_handlers):
