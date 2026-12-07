@@ -213,6 +213,38 @@ class TestSkillManager(TestCase):
         foo2_skill_loader.deactivate.assert_called_once()
         self.assertFalse(test_skill_loader.deactivate.called)
 
+    def _loaders(self, *ids):
+        loaders = []
+        for skill_id in ids:
+            loader = Mock(spec=SkillLoader)
+            loader.skill_id = skill_id
+            self.skill_manager.plugin_skills[skill_id] = loader
+            loaders.append(loader)
+        return loaders
+
+    @patch('ovos_core.skill_manager.LOG')
+    def test_deactivate_except_kept_skill_loaded_logs_no_missing(self, log):
+        foo, kept = self._loaders('foo', 'test_skill')
+
+        self.skill_manager.deactivate_except(
+            Message("test.message", {'skill': 'test_skill'}))
+
+        foo.deactivate.assert_called_once()
+        kept.deactivate.assert_not_called()
+        logged = [str(c) for c in log.method_calls]
+        self.assertFalse([c for c in logged if "Couldn't find skill" in c], logged)
+
+    @patch('ovos_core.skill_manager.LOG')
+    def test_deactivate_except_unknown_skill_warns_once(self, log):
+        foo, foo2 = self._loaders('foo', 'foo2')
+
+        self.skill_manager.deactivate_except(
+            Message("test.message", {'skill': 'nope'}))
+
+        foo.deactivate.assert_called_once()
+        foo2.deactivate.assert_called_once()
+        log.warning.assert_called_once_with("Couldn't find skill nope")
+
     def test_activate_skill(self):
         message = Message("test.message", {'skill': 'test_skill'})
         message.response = Mock()

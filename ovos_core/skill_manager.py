@@ -856,7 +856,8 @@ class SkillManager(Thread):
             for skill in skills.values():
                 if skill.skill_id != skill_to_keep:
                     skill.deactivate()
-            LOG.info('Couldn\'t find skill ' + message.data['skill'])
+            if not any(skill.skill_id == skill_to_keep for skill in skills.values()):
+                LOG.warning(f"Couldn't find skill {skill_to_keep}")
         except Exception:
             LOG.exception('An error occurred during skill deactivation!')
 
