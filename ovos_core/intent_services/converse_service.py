@@ -153,7 +153,7 @@ class ConverseService(PipelinePlugin):
 
     def activate_skill(self, skill_id: str, source_skill: Optional[str] = None,
                        message: Optional[Message] = None) -> Optional[Session]:
-        """Move a skill to the front of the active skills.
+        """Move a skill to the front of the active skills and the converse candidates.
 
         Returns the session when the activation was allowed, else None.
         """
@@ -162,6 +162,7 @@ class ConverseService(PipelinePlugin):
             message = message or Message("")
             session = round_session(message)
             session.activate_skill(skill_id)
+            session.add_converse_handler(skill_id)
 
             # keep message.context
             message.context["session"] = session.serialize()  # update session active skills

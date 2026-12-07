@@ -54,6 +54,8 @@ The lock lasts while `session.response_mode["expires_at"]` is a number later tha
 | `converse:skill` | `handle_converse` |
 | `ovos.converse.active.list` | `handle_converse_active_list` |
 
+An allowed `intent.service.skills.activate` request puts the skill at the head of `active_handlers` and of `converse_handlers` in one session write. The `intent.service.skills.activated` Message carries both lists. A refused request changes neither list.
+
 `ovos.converse.active.list` is an observer request (OVOS-CONVERSE-1 §6.1).
 `ConverseService` prunes the `converse_handlers` of the request's session by the
 TTL, then replies on `ovos.converse.active.list.response`. The reply data holds
