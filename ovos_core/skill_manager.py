@@ -18,8 +18,9 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from threading import Thread, Event
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from ovos_bus_client.client import MessageBusClient
 from ovos_bus_client.message import Message
@@ -392,6 +393,7 @@ class SkillManager(Thread):
         # installed distribution's entry points
         versions = skill_upgrades.declared_skill_versions()
         blacklist = self.blacklist
+        candidates: List[Tuple[str, type]] = []
         for skill_id, plug in plugins.items():
             if skill_id in blacklist:
                 if skill_id not in self._logged_skill_warnings:
@@ -409,13 +411,72 @@ class SkillManager(Thread):
                 continue
             if not internet and requirements.internet_before_load:
                 continue
-            if not self._reserve_plugin_skill_load(skill_id):
-                continue
-            if self._load_plugin_skill(skill_id, plug, reserved=True,
-                                       version=versions.get(skill_id),
-                                       version_read=True) is not None:
-                loaded.append(skill_id)
+            candidates.append((skill_id, plug))
+
+        workers = min(self.skill_load_workers, len(candidates))
+        if workers <= 1:
+            for skill_id, plug in candidates:
+                if self._load_candidate_skill(skill_id, plug, versions.get(skill_id)):
+                    loaded.append(skill_id)
+            return loaded
+
+        LOG.info(f"Loading {len(candidates)} skills with {workers} parallel workers")
+        # each skill is reserved when a worker starts it, not when it is
+        # queued: a skill still waiting for a worker is not "loading", so a
+        # sweep that refuses it in the meantime drops it before it starts
+        with ThreadPoolExecutor(max_workers=workers,
+                                thread_name_prefix="skill-load") as pool:
+            futures = [(skill_id, pool.submit(self._load_candidate_skill, skill_id, plug,
+                                              versions.get(skill_id)))
+                       for skill_id, plug in candidates]
+            for skill_id, future in futures:
+                try:
+                    if future.result():
+                        loaded.append(skill_id)
+                except Exception:
+                    LOG.exception(f"Parallel load of skill {skill_id} failed")
         return loaded
+
+    @property
+    def skill_load_workers(self) -> int:
+        """How many skills a discovery pass loads at once.
+
+        Read from ``skills.parallel_load_workers`` in ``mycroft.conf`` on each
+        pass. ``1`` (the default), ``0``, a negative number or a value that is
+        not a whole number loads one skill after another.
+
+        Returns:
+            int: The number of worker threads, at least 1.
+        """
+        value = self.config.get("skills", {}).get("parallel_load_workers", 1)
+        if isinstance(value, bool):
+            return 1
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError):
+            LOG.warning(f"skills.parallel_load_workers must be a whole number, "
+                        f"not {value!r}; loading skills one at a time")
+            return 1
+
+    def _load_candidate_skill(self, skill_id: str, skill_plugin: type,
+                              version: Optional[str]) -> bool:
+        """Reserve and load one skill a discovery pass selected.
+
+        Args:
+            skill_id (str): ID of the skill.
+            skill_plugin (type): The skill class discovery returned.
+            version (str): The installed version read by the pass, or None.
+
+        Returns:
+            bool: True if this call loaded the skill.
+        """
+        if self._stop_event.is_set():
+            return False
+        if not self._reserve_plugin_skill_load(skill_id):
+            return False
+        return self._load_plugin_skill(skill_id, skill_plugin, reserved=True,
+                                       version=version,
+                                       version_read=True) is not None
 
     def _get_internal_skill_bus(self) -> MessageBusClient:
         """The shared bus, or a private connection per skill when ``shared_connection`` is off."""
