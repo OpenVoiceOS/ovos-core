@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.27a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a1) (2026-12-08)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.26a1...3.7.27a1)
+
+**Merged pull requests:**
+
+- fix: the intent service does not write SessionManager.owns\_default\_session [\#1125](https://github.com/OpenVoiceOS/ovos-core/pull/1125) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.26a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.26a1) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.25a1...3.7.26a1)
@@ -175,10 +183,6 @@
 ## [3.7.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.12a1) (2026-12-05)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a3...3.7.12a1)
-
-**Merged pull requests:**
-
-- fix\(session\): the resolver tags the utterance and stops writing session.lang [\#1017](https://github.com/OpenVoiceOS/ovos-core/pull/1017) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.11a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a3) (2026-12-04)
 
