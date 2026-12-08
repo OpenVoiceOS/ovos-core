@@ -1102,7 +1102,7 @@ class TestLegacyStopBridge(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": "global_stop", "skill_id": StopService.pipeline_id},
+             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id},
             {"utterance_id": "u1"}))
         bridge._on_handler_start(Message("ovos.intent.handler.start", {}, {"utterance_id": "u1"}))
         types = [m.msg_type for m in emitted]
@@ -1116,7 +1116,7 @@ class TestLegacyStopBridge(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": "stop", "skill_id": "my_skill"},
+             "intent_name": "my_skill:stop", "skill_id": "my_skill"},
             {"utterance_id": "u1"}))
         bridge._on_handler_start(Message("ovos.intent.handler.start", {}, {"utterance_id": "u1"}))
         stop_skill = [m for m in emitted if m.msg_type == "stop:skill"]
@@ -1130,42 +1130,8 @@ class TestLegacyStopBridge(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": "ovos-adapt-pipeline-plugin-high",
-             "intent_name": "hello", "skill_id": "my_skill"}))
+             "intent_name": "my_skill:hello", "skill_id": "my_skill"}))
         self.assertEqual(emitted, [])
-
-
-    def test_intent_matched_bare_names_from_stop_plugin(self):
-        for intent_name, topic in (("global_stop", "stop:global"),
-                                   ("stop", "stop:skill")):
-            with self.subTest(intent_name=intent_name):
-                bridge = _make_bridge()
-                emitted = []
-                bridge.bus.emit = lambda m: emitted.append(m)
-                bridge._on_intent_matched(Message(
-                    "ovos.intent.matched",
-                    {"pipeline_id": StopService.pipeline_id,
-                     "intent_name": intent_name, "skill_id": "my_skill"},
-                    {"utterance_id": "u1"}))
-                bridge._on_handler_start(Message("ovos.intent.handler.start", {},
-                                                 {"utterance_id": "u1"}))
-                legacy = [m.msg_type for m in emitted
-                          if m.msg_type in ("stop:global", "stop:skill")]
-                self.assertEqual(legacy, [topic])
-
-    def test_intent_matched_bare_names_of_other_plugin_give_nothing(self):
-        for intent_name in ("global_stop", "stop"):
-            with self.subTest(intent_name=intent_name):
-                bridge = _make_bridge()
-                emitted = []
-                bridge.bus.emit = lambda m: emitted.append(m)
-                bridge._on_intent_matched(Message(
-                    "ovos.intent.matched",
-                    {"pipeline_id": "ovos-adapt-pipeline-plugin",
-                     "intent_name": intent_name, "skill_id": "my_skill"},
-                    {"utterance_id": "u1"}))
-                bridge._on_handler_start(Message("ovos.intent.handler.start", {},
-                                                 {"utterance_id": "u1"}))
-                self.assertEqual(emitted, [])
 
 
 class TestLegacyBridgeSingleDelivery(unittest.TestCase):
@@ -1205,7 +1171,7 @@ class TestLegacyBridgeSingleDelivery(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": "global_stop", "skill_id": StopService.pipeline_id}))
+             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id}))
 
         self.assertEqual(calls, ["mycroft.stop"],
                          "skill stop() handler must fire exactly once per global stop, "
@@ -1224,7 +1190,7 @@ class TestLegacyBridgeSingleDelivery(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": "stop", "skill_id": skill_id}))
+             "intent_name": f"{skill_id}:stop", "skill_id": skill_id}))
 
         self.assertEqual(calls, [f"{skill_id}.stop"],
                          "skill stop() handler must fire exactly once per targeted stop, "
@@ -1246,7 +1212,7 @@ class TestLegacyBridgeSingleDelivery(unittest.TestCase):
         bridge._on_intent_matched(Message(
             "ovos.intent.matched",
             {"pipeline_id": f"{StopService.pipeline_id}-high",
-             "intent_name": "global_stop", "skill_id": StopService.pipeline_id},
+             "intent_name": GLOBAL_STOP, "skill_id": StopService.pipeline_id},
             {"utterance_id": "u1"}))
         self.assertEqual(calls, [])
         bridge._on_handler_start(Message("ovos.intent.handler.start", {}, {"utterance_id": "u1"}))

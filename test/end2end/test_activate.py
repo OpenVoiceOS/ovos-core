@@ -246,7 +246,7 @@ class TestDeactivate(TestCase):
                 # PIPELINE-1 §9.2: matched notification precedes the dispatch
                 Message(SpecMessage.INTENT_MATCHED,
                         data={"skill_id": self.skill_id,
-                              "intent_name": "skill"},
+                              "intent_name": "converse:skill"},
                         context={"skill_id": self.skill_id}),
                 # PIPELINE-1 §8.1: orchestrator start immediately before the dispatch
                 Message(SpecMessage.INTENT_HANDLER_START,

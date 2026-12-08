@@ -771,17 +771,17 @@ class IntentService:
             skill_id = (match.skill_id
                         or (match.match_data or {}).get("skill_id")
                         or reply.msg_type.split(":", 1)[0])
-            intent_name = reply.msg_type.split(":", 1)[-1]
             with INTENT_MATCHED_EMIT.measure():
                 self.bus.emit(reply.forward(SpecMessage.INTENT_MATCHED, {
                     "skill_id": skill_id,
-                    "intent_name": intent_name,
+                    "intent_name": match.match_type,
                     "lang": lang,
                     "utterance": match.utterance,
                     "slots": dict(match.match_data or {}),
                     "pipeline_id": reply.context.get("pipeline_id"),
                 }))
 
+            intent_name = reply.msg_type.split(":", 1)[-1]
             with INTENT_HANDLER_SCHEDULE.measure():
                 self.intent_dispatcher.dispatch(reply, skill_id, intent_name)
 
