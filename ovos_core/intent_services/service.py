@@ -13,28 +13,146 @@
 # limitations under the License.
 #
 
+import copy
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from threading import Lock
+from uuid import uuid4
 from collections import defaultdict
-from typing import Tuple, Callable, List
+from typing import Optional, Tuple, Callable, List
 
 import requests
-from langcodes import closest_match
 from ovos_bus_client.message import Message
-from ovos_bus_client.session import SessionManager
+from ovos_bus_client.session import (SessionManager, Session, MalformedSession,
+                                     session_carrier, _CONTEXT_LOCK)
 from ovos_bus_client.util import get_message_lang
 from ovos_config.config import Configuration
 from ovos_config.locale import get_valid_languages
-from ovos_utils.lang import standardize_lang_tag
+from ovos_spec_tools import (closest_lang, drop_unregistered_typed_slots,
+                             standardize_lang, validate_typed_slots,
+                             MalformedTypedSlots, SpecMessage)
+from ovos_spec_tools.context import resolve_key
+from ovos_spec_tools.session import resolve_session_id
 from ovos_utils.log import LOG
 from ovos_utils.metrics import Stopwatch
 from ovos_utils.process_utils import ProcessStatus, StatusCallbackMap
 from ovos_utils.thread_utils import create_daemon
 
-from ovos_core.transformers import MetadataTransformersService, UtteranceTransformersService, IntentTransformersService
+from ovos_core._metrics import (
+    INTENT_ACTIVATION,
+    INTENT_DISPATCH,
+    INTENT_HANDLER_SCHEDULE,
+    INTENT_MATCHED_EMIT,
+    INTENT_MATCHING,
+    INTENT_PIPELINE_BUILD,
+    INTENT_TRANSFORM,
+    LANGUAGE_RESOLUTION,
+    SESSION_STAMP,
+    SESSION_VALIDATION,
+    SKILL_SELECTION,
+    UTTERANCE_DISPATCH,
+    UTTERANCE_FINALIZE,
+    UTTERANCE_PREPROCESS,
+    UTTERANCE_TRANSFORM,
+    performance_histograms,
+    pipeline_matching_histogram,
+)
+from ovos_core.transformers import (IntentTransformersService,
+                                    MetadataTransformersService,
+                                    TypedSlotsTransformersService,
+                                    UtteranceTransformersService)
+from ovos_core.intent_services.dispatcher import IntentDispatcher, DEFAULT_HANDLER_TIMEOUT
+from ovos_core.intent_services.manifest import IntentManifest
+from ovos_core.intent_services.working_session import (
+    close_round, open_round, pruned_entries, record_pruned, round_session,
+)
+from ovos_core.version import OVOS_VERSION_STR, VERSION_MAJOR
 from ovos_plugin_manager.pipeline import OVOSPipelineFactory
 from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch, ConfidenceMatcherPipeline
+
+from ovos_spec_tools.context import (
+    gate_satisfied,
+    context_supplied_slots,
+    prune as prune_intent_context,
+    decrement as decrement_intent_context,
+)
+
+
+# legacy matcher id -> installed plugin id (with confidence suffix)
+_PIPELINE_MIGRATION_MAP = {
+    "converse": "ovos-converse-pipeline-plugin",
+    "common_qa": "ovos-common-query-pipeline-plugin",
+    "fallback_high": "ovos-fallback-pipeline-plugin-high",
+    "fallback_medium": "ovos-fallback-pipeline-plugin-medium",
+    "fallback_low": "ovos-fallback-pipeline-plugin-low",
+    "stop_high": "ovos-stop-pipeline-plugin-high",
+    "stop_medium": "ovos-stop-pipeline-plugin-medium",
+    "stop_low": "ovos-stop-pipeline-plugin-low",
+    "adapt_high": "ovos-adapt-pipeline-plugin-high",
+    "adapt_medium": "ovos-adapt-pipeline-plugin-medium",
+    "adapt_low": "ovos-adapt-pipeline-plugin-low",
+    "padacioso_high": "ovos-padacioso-pipeline-plugin-high",
+    "padacioso_medium": "ovos-padacioso-pipeline-plugin-medium",
+    "padacioso_low": "ovos-padacioso-pipeline-plugin-low",
+    "padatious_high": "ovos-padatious-pipeline-plugin-high",
+    "padatious_medium": "ovos-padatious-pipeline-plugin-medium",
+    "padatious_low": "ovos-padatious-pipeline-plugin-low",
+    "ocp_high": "ovos-ocp-pipeline-plugin-high",
+    "ocp_medium": "ovos-ocp-pipeline-plugin-medium",
+    "ocp_low": "ovos-ocp-pipeline-plugin-low",
+    "ocp_legacy": "ovos-ocp-pipeline-plugin-legacy"
+}
+
+_PIPELINE_RE = re.compile(r'-(high|medium|low)$')
+
+# PIPELINE-1 §4.4 match bound in seconds; overrides: ``intents.<pipe_id>.match_timeout``,
+# then ``intents.match_timeout``
+DEFAULT_MATCH_TIMEOUT = 10
+# Worker budget per plugin id. One pool per plugin, so a hung plugin only fills
+# its own pool. Overrides: ``intents.<pipe_id>.match_workers``, then ``intents.match_workers``
+DEFAULT_MATCH_WORKERS = 4
+
+# PIPELINE-1 §5.5 / SESSION-1 §3: a plugin's ``updated_session`` cannot change these
+_DEPLOYMENT_OWNED_SESSION_FIELDS = (
+    "pipeline",
+    "audio_transformers", "utterance_transformers", "metadata_transformers",
+    "intent_transformers", "dialog_transformers", "tts_transformers",
+    "blacklisted_skills", "blacklisted_intents", "blacklisted_pipelines",
+    "site_id",
+)
+
+# PIPELINE-1 §7.3 reserved intent_names whose dispatch does not push an activation.
+# ``fallback`` and ``global_stop`` are absent on purpose: they push (FALLBACK-1 §6.3, STOP-1 §2).
+_ACTIVATION_PUSH_SUPPRESSED = {"converse", "response", "stop", "common_query"}
+
+# Producers whose match_types carry no reserved intent_name, so §7.3 suppression is
+# keyed on the pipeline id instead. Dropped in ovos-core
+# _RESERVED_PIPELINE_FALLBACK_REMOVAL_VERSION. The fallback plugin must stay absent.
+_RESERVED_NAME_PIPELINES = {
+    "ovos-converse-pipeline-plugin",
+    "ovos-common-query-pipeline-plugin",
+}
+
+_RESERVED_PIPELINE_FALLBACK_REMOVAL_VERSION = f"{VERSION_MAJOR + 1}.0.0"
+
+
+def _produces_reserved_name(pipeline_id: Optional[str]) -> bool:
+    """Whether ``pipeline_id`` is a producer listed in ``_RESERVED_NAME_PIPELINES``."""
+    return bool(pipeline_id) and _PIPELINE_RE.sub("", pipeline_id) in _RESERVED_NAME_PIPELINES
+
+
+def _replace_intent_context(sess, new_ctx: dict) -> None:
+    """Replace the contents of ``sess.intent_context`` in place.
+
+    Live views hold the same dict object (ovos-bus-client ``_CONTEXT_LOCK`` contract).
+    """
+    with _CONTEXT_LOCK:
+        if sess.intent_context is None:
+            sess.intent_context = {}
+        sess.intent_context.clear()
+        sess.intent_context.update(new_ctx)
 
 
 def on_started():
@@ -58,47 +176,59 @@ def on_stopping():
 
 
 class IntentService:
-    """OVOS intent service. parses utterances using a variety of systems.
+    """OVOS intent service: runs each utterance through the configured pipeline."""
 
-    The intent service also provides the internal API for registering and
-    querying the intent service.
-    """
+    # class-level defaults for ``IntentService.__new__``-built test doubles that skip ``__init__``
+    _match_executors: Optional[dict] = None
+    _match_inflight: Optional[dict] = None
+    _match_abandoned: Optional[dict] = None
+    _match_lock: Optional[Lock] = None
 
     def __init__(self, bus, config=None, preload_pipelines=True,
                  alive_hook=on_alive, started_hook=on_started,
                  ready_hook=on_ready,
-                 error_hook=on_error, stopping_hook=on_stopping):
-        """
-        Initializes the IntentService with all intent parsing pipelines, transformer services, and messagebus event handlers.
-
-        Args:
-            bus: The messagebus connection used for event-driven communication.
-            config: Optional configuration dictionary for intent services.
-
-        Sets up skill name mapping, loads all supported intent matching pipelines (including Adapt, Padatious, Padacioso, Fallback, Converse, CommonQA, Stop, OCP, Persona, and optionally LLM and Model2Vec pipelines), initializes utterance and metadata transformer services, connects the session manager, and registers all relevant messagebus event handlers for utterance processing, context management, intent queries, and skill deactivation tracking.
-        """
+                 error_hook=on_error, stopping_hook=on_stopping) -> None:
         callbacks = StatusCallbackMap(on_started=started_hook,
                                       on_alive=alive_hook,
                                       on_ready=ready_hook,
                                       on_error=error_hook,
                                       on_stopping=stopping_hook)
         self.bus = bus
-        self.status = ProcessStatus('intents', bus=self.bus, callback_map=callbacks)
+        self.status: ProcessStatus = ProcessStatus('intents', bus=self.bus, callback_map=callbacks)
         self.status.set_started()
-        self.config = config or Configuration().get("intents", {})
+        self.config: dict = config or Configuration().get("intents", {})
 
         # load and cache the plugins right away so they receive all bus messages
-        self.pipeline_plugins = {}
+        self.pipeline_plugins: dict = {}
 
-        self.utterance_plugins = UtteranceTransformersService(bus)
-        self.metadata_plugins = MetadataTransformersService(bus)
-        self.intent_plugins = IntentTransformersService(bus)
+        self.utterance_plugins: UtteranceTransformersService = UtteranceTransformersService(bus)
+        self.metadata_plugins: MetadataTransformersService = MetadataTransformersService(bus)
+        self.intent_plugins: IntentTransformersService = IntentTransformersService(bus)
+        self.typed_slots_plugins: TypedSlotsTransformersService = TypedSlotsTransformersService(bus)
 
-        # connection SessionManager to the bus,
-        # this will sync default session across all components
-        SessionManager.connect_to_bus(self.bus)
+        handler_timeout = self.config.get("handler_timeout", DEFAULT_HANDLER_TIMEOUT)
+        self.intent_dispatcher: IntentDispatcher = IntentDispatcher(
+            bus, timeout=handler_timeout, on_terminal=self._emit_utterance_handled,
+            on_done_signal=self._sync_handler_mutations)
 
-        self.bus.on('recognizer_loop:utterance', self.handle_utterance)
+        # PIPELINE-1 §4.4: one pool per plugin id; a call that outlives its bound is abandoned, never joined
+        self._match_executors = {}
+        # §6.2 single-flight: one in-flight future per (pipeline entry, session id)
+        self._match_inflight = {}
+        # per plugin id, futures that outlived their bound and still hold a worker
+        self._match_abandoned = {}
+        # makes check-and-submit one step, so a burst cannot queue past the pool
+        self._match_lock = Lock()
+
+        # INTENT-4 §10 manifest
+        self.intent_manifest: IntentManifest = IntentManifest(bus)
+
+        # SkillManager may have connected this bus already; connecting twice
+        # would register the SessionManager handlers twice
+        if SessionManager.bus is not self.bus:
+            SessionManager.connect_to_bus(self.bus)
+
+        self.bus.on(SpecMessage.UTTERANCE, self.handle_utterance)
 
         # Context related handlers
         self.bus.on('add_context', self.handle_add_context)
@@ -108,8 +238,8 @@ class IntentService:
         # Intents API
         self.bus.on('intent.service.intent.get', self.handle_get_intent)
 
-        # internal, track skills that call self.deactivate to avoid reactivating them again
-        self._deactivations = defaultdict(list)
+        # skills that deactivated themselves during the round, per session id
+        self._deactivations: defaultdict = defaultdict(list)
         self.bus.on('intent.service.skills.deactivate', self._handle_deactivate)
         self.bus.on('intent.service.pipelines.reload', self.handle_reload_pipelines)
 
@@ -117,10 +247,28 @@ class IntentService:
         if preload_pipelines:
             self.bus.emit(Message('intent.service.pipelines.reload'))
 
-    def handle_reload_pipelines(self, message: Message):
+    def handle_reload_pipelines(self, message: Message) -> None:
         pipeline_plugins = OVOSPipelineFactory.get_installed_pipeline_ids()
         LOG.debug(f"Installed pipeline plugins: {pipeline_plugins}")
+
+        # Every installed plugin loads, selected or not, because a session may pick
+        # another pipeline at runtime. Blacklist entries are bare plugin ids
+        # (not "-high"/"-medium"/"-low" matcher ids) and skip the load entirely.
+        blacklist = set(self.config.get("blacklisted_pipelines", []))
+        active_pipeline = self.config.get("pipeline", [])
+
         for p in pipeline_plugins:
+            if p in blacklist:
+                LOG.info(f"Skipping blacklisted pipeline plugin: '{p}'")
+                # legacy matcher ids (eg. "adapt_high") must be migrated before comparing
+                migrated = (_PIPELINE_MIGRATION_MAP.get(matcher_id, matcher_id)
+                            for matcher_id in active_pipeline)
+                if any(m == p or m.startswith(f"{p}-") for m in migrated):
+                    LOG.warning(f"Pipeline plugin '{p}' is blacklisted in "
+                                f"'intents.blacklisted_pipelines' but also "
+                                f"selected in 'intents.pipeline'; the "
+                                f"blacklist wins and it will stay disabled")
+                continue
             try:
                 self.pipeline_plugins[p] = OVOSPipelineFactory.load_plugin(p, bus=self.bus)
                 LOG.debug(f"Loaded pipeline plugin: '{p}'")
@@ -128,44 +276,40 @@ class IntentService:
                 LOG.error(f"Failed to load pipeline plugin '{p}': {e}")
         self.status.set_ready()
 
-    def _handle_transformers(self, message):
-        """
-        Pipe utterance through transformer plugins to get more metadata.
-        Utterances may be modified by any parser and context overwritten
-        """
-        lang = get_message_lang(message)  # per query lang or default Configuration lang
-        original = utterances = message.data.get('utterances', [])
+    def _handle_transformers(self, message: Message) -> Message:
+        """Run the utterance and metadata transformer chains on ``message``."""
+        lang = get_message_lang(message)
+        utterances = message.data.get('utterances', [])
+        # TRANSFORM-1 §3.2 lets a transformer mutate the list in place, so snapshot it
+        original = list(utterances)
         message.context["lang"] = lang
         utterances, message.context = self.utterance_plugins.transform(utterances, message.context)
         if original != utterances:
             message.data["utterances"] = utterances
             LOG.debug(f"utterances transformed: {original} -> {utterances}")
+            # TRANSFORM-1 §3.2: typed-slot spans index the old text
+            if message.data.pop("typed_slots", None) is not None:
+                LOG.debug("discarding producer typed_slots: the utterance "
+                          "chain rewrote the text its spans indexed")
         message.context = self.metadata_plugins.transform(message.context)
         return message
 
     @staticmethod
-    def disambiguate_lang(message):
-        """ disambiguate language of the query via pre-defined context keys
-        1 - stt_lang -> tagged in stt stage  (STT used this lang to transcribe speech)
-        2 - request_lang -> tagged in source message (wake word/request volunteered lang info)
-        3 - detected_lang -> tagged by transformers  (text classification, free form chat)
-        4 - config lang (or from message.data)
-        """
+    def disambiguate_lang(message: Message) -> str:
+        """Pick the query language, in order: ``stt_lang``, ``request_lang``,
+        ``detected_lang`` (each only if enabled), else the message or config lang."""
         default_lang = get_message_lang(message)
         valid_langs = message.context.get("valid_langs") or get_valid_languages()
-        valid_langs = [standardize_lang_tag(l) for l in valid_langs]
+        valid_langs = [standardize_lang(lang) for lang in valid_langs]
         lang_keys = ["stt_lang",
                      "request_lang",
                      "detected_lang"]
         for k in lang_keys:
             if k in message.context:
-                try:
-                    v = standardize_lang_tag(message.context[k])
-                    best_lang, _ = closest_match(v, valid_langs, max_distance=10)
-                except:
-                    v = message.context[k]
-                    best_lang = "und"
-                if best_lang == "und":
+                v = standardize_lang(message.context[k])
+                # inclusive distance bound: "arz" still matches "ar"
+                best_lang = closest_lang(v, valid_langs)
+                if best_lang is None:
                     LOG.warning(f"ignoring {k}, {v} is not in enabled languages: {valid_langs}")
                     continue
                 LOG.info(f"replaced {default_lang} with {k}: {v}")
@@ -173,45 +317,119 @@ class IntentService:
 
         return default_lang
 
-    def get_pipeline_matcher(self, matcher_id: str):
+    def _match_timeout(self, pipe_id: str) -> float:
+        """PIPELINE-1 §4.4 bound in seconds for ``pipe_id``'s ``match`` calls."""
+        default = self.config.get("match_timeout", DEFAULT_MATCH_TIMEOUT)
+        return self.config.get(pipe_id, {}).get("match_timeout", default)
+
+    def _match_workers(self, pipe_id: str) -> int:
+        """Worker budget for ``pipe_id``'s pool."""
+        default = self.config.get("match_workers", DEFAULT_MATCH_WORKERS)
+        value = self.config.get(pipe_id, {}).get("match_workers", default)
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError):
+            LOG.warning(f"intents.{pipe_id}.match_workers is not a number "
+                        f"({value!r}); using {DEFAULT_MATCH_WORKERS}")
+            return DEFAULT_MATCH_WORKERS
+
+    def _match_executor_for(self, pipe_id: str) -> ThreadPoolExecutor:
+        if self._match_executors is None:
+            self._match_executors = {}
+        executor = self._match_executors.get(pipe_id)
+        if executor is None:
+            executor = ThreadPoolExecutor(
+                max_workers=self._match_workers(pipe_id),
+                thread_name_prefix=f"ovos-pipeline-match-{pipe_id}")
+            self._match_executors[pipe_id] = executor
+        return executor
+
+    def _match_busy_workers(self, pipe_id: str) -> int:
+        """Count the workers of ``pipe_id`` held by calls that outlived their bound.
+
+        Also drops finished abandoned futures and finished in-flight entries.
         """
-        Retrieve a matcher function for a given pipeline matcher ID.
+        if self._match_abandoned is None:
+            self._match_abandoned = {}
+        for key, future in list(self._match_inflight.items()):
+            if future.done():
+                self._match_inflight.pop(key, None)
+        abandoned = self._match_abandoned.get(pipe_id)
+        if not abandoned:
+            return 0
+        abandoned = {f for f in abandoned if not f.done()}
+        self._match_abandoned[pipe_id] = abandoned
+        return len(abandoned)
 
-        Args:
-            matcher_id: The configured matcher ID (e.g. `adapt_high`).
+    def _call_match_bounded(self, pipeline: str, match_func: Callable,
+                            utterances: List[str], intent_lang: str,
+                            message: Message,
+                            session_id: str) -> Optional[IntentHandlerMatch]:
+        """Run one plugin ``match`` call bounded by PIPELINE-1 §4.4.
 
-        Returns:
-            A callable matcher function.
+        A timeout, a full worker pool, or a still-running call from a previous
+        round for this session (§6.2) all return ``None``, as if the plugin
+        declined. The abandoned worker is never joined, and its late Match is
+        never read; it may still write to the shared ``message``.
+
+        The single-flight key is the full pipeline entry, so a hung ``-high``
+        tier does not skip ``-medium`` of the same plugin.
         """
-        migration_map = {
-            "converse": "ovos-converse-pipeline-plugin",
-            "common_qa": "ovos-common-query-pipeline-plugin",
-            "fallback_high": "ovos-fallback-pipeline-plugin-high",
-            "fallback_medium": "ovos-fallback-pipeline-plugin-medium",
-            "fallback_low": "ovos-fallback-pipeline-plugin-low",
-            "stop_high": "ovos-stop-pipeline-plugin-high",
-            "stop_medium": "ovos-stop-pipeline-plugin-medium",
-            "stop_low": "ovos-stop-pipeline-plugin-low",
-            "adapt_high": "ovos-adapt-pipeline-plugin-high",
-            "adapt_medium": "ovos-adapt-pipeline-plugin-medium",
-            "adapt_low": "ovos-adapt-pipeline-plugin-low",
-            "padacioso_high": "ovos-padacioso-pipeline-plugin-high",
-            "padacioso_medium": "ovos-padacioso-pipeline-plugin-medium",
-            "padacioso_low": "ovos-padacioso-pipeline-plugin-low",
-            "padatious_high": "ovos-padatious-pipeline-plugin-high",
-            "padatious_medium": "ovos-padatious-pipeline-plugin-medium",
-            "padatious_low": "ovos-padatious-pipeline-plugin-low",
-            "ocp_high": "ovos-ocp-pipeline-plugin-high",
-            "ocp_medium": "ovos-ocp-pipeline-plugin-medium",
-            "ocp_low": "ovos-ocp-pipeline-plugin-low",
-            "ocp_legacy": "ovos-ocp-pipeline-plugin-legacy"
-        }
+        pipe_id = _PIPELINE_RE.sub('', _PIPELINE_MIGRATION_MAP.get(pipeline, pipeline))
+        timeout = self._match_timeout(pipe_id)
+        if self._match_inflight is None:
+            self._match_inflight = {}
+        inflight_key = (pipeline, session_id)
+        inflight = self._match_inflight.get(inflight_key)
+        if inflight is not None and not inflight.done():
+            LOG.warning(f"{pipeline} match call from a previous round is still "
+                        f"running for session '{session_id}' (OVOS-PIPELINE-1 "
+                        f"§6.2); skipping this round rather than queuing a "
+                        f"second worker for it")
+            return None
+        workers = self._match_workers(pipe_id)
+        if self._match_lock is None:
+            self._match_lock = Lock()
+        # check and submit in one step, or a burst of arrivals all pass the check and queue past the pool
+        with self._match_lock:
+            busy = self._match_busy_workers(pipe_id)
+            if busy >= workers:
+                LOG.warning(f"{pipeline} has all {workers} match workers held by "
+                            f"calls that outlived their bound (OVOS-PIPELINE-1 "
+                            f"§4.4); declining for session '{session_id}' without "
+                            f"queuing. Raise intents.{pipe_id}.match_workers or "
+                            f"fix the plugin")
+                return None
+            future = self._match_executor_for(pipe_id).submit(
+                match_func, utterances, intent_lang, message)
+            self._match_inflight[inflight_key] = future
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeoutError:
+            # a running call cannot be stopped and holds its worker until it returns
+            if not future.cancel():
+                with self._match_lock:
+                    self._match_abandoned.setdefault(pipe_id, set()).add(future)
+            LOG.warning(f"{pipeline} match call timed out after {timeout}s "
+                        f"(OVOS-PIPELINE-1 §4.4); skipping to the next pipeline")
+            return None
 
-        matcher_id = migration_map.get(matcher_id, matcher_id)
-        pipe_id = re.sub(r'-(high|medium|low)$', '', matcher_id)
+    def get_pipeline_matcher(self, matcher_id: str) -> Optional[Callable]:
+        """Return the matcher for a configured id (e.g. ``adapt_high``), or None if no plugin provides it."""
+        matcher_id = _PIPELINE_MIGRATION_MAP.get(matcher_id, matcher_id)
+        pipe_id = _PIPELINE_RE.sub('', matcher_id)
         plugin = self.pipeline_plugins.get(pipe_id)
         if not plugin:
-            LOG.error(f"Unknown pipeline matcher: {matcher_id}")
+            # PIPELINE-1 §5.1: warn once per id; the pipeline is resolved on every utterance
+            warned = self.__dict__.setdefault("_warned_unknown_matchers", set())
+            if matcher_id in warned:
+                LOG.debug(f"Skipping unknown pipeline matcher '{matcher_id}'")
+            else:
+                warned.add(matcher_id)
+                LOG.warning(f"Unknown pipeline matcher '{matcher_id}': no installed plugin provides it, "
+                            f"so it is skipped. Loaded pipeline plugins: {sorted(self.pipeline_plugins)}. "
+                            f"Install ovos-core[plugins] or the plugin that provides it, "
+                            f"or remove it from the configured pipeline.")
             return None
 
         if isinstance(plugin, ConfidenceMatcherPipeline):
@@ -224,139 +442,356 @@ class IntentService:
         return plugin.match
 
     def get_pipeline(self, session=None) -> List[Tuple[str, Callable]]:
-        """return a list of matcher functions ordered by priority
-        utterances will be sent to each matcher in order until one can handle the utterance
-        the list can be configured in mycroft.conf under intents.pipeline,
-        in the future plugins will be supported for users to define their own pipeline"""
+        """Return ``(matcher_id, match_function)`` pairs for the session pipeline, in order."""
         session = session or SessionManager.get()
-        matchers = [(p, self.get_pipeline_matcher(p)) for p in session.pipeline]
+
+        # PIPELINE-1 §5.2/§5.5: blacklisted_pipelines beats session.pipeline. An entry
+        # denies the whole plugin, not one confidence tier, so entries are bare plugin ids.
+        blacklisted = {
+            _PIPELINE_RE.sub('', _PIPELINE_MIGRATION_MAP.get(pipeline_id, pipeline_id))
+            for pipeline_id in session.blacklisted_pipelines or []
+        }
+
+        requested = []
+        skipped = []
+        for p in session.pipeline:
+            plugin_id = _PIPELINE_RE.sub('', _PIPELINE_MIGRATION_MAP.get(p, p))
+            (skipped if plugin_id in blacklisted else requested).append(p)
+        if skipped:
+            LOG.debug(f"Session '{session.session_id}' blacklisted "
+                      f"pipelines skipped: {skipped}")
+
+        matchers: List[Tuple[str, Callable]] = [(p, self.get_pipeline_matcher(p)) for p in requested]
         matchers = [m for m in matchers if m[1] is not None]  # filter any that failed to load
         final_pipeline = [k[0] for k in matchers]
-        if session.pipeline != final_pipeline:
+        if requested != final_pipeline:
             LOG.warning(f"Requested some invalid pipeline components! "
-                        f"filtered: {[k for k in session.pipeline if k not in final_pipeline]}")
+                        f"filtered: {[k for k in requested if k not in final_pipeline]}")
         LOG.debug(f"Session final pipeline: {final_pipeline}")
         return matchers
 
     @staticmethod
-    def _validate_session(message, lang):
-        # get session
-        lang = standardize_lang_tag(lang)
-        sess = SessionManager.get(message)
-        if sess.session_id == "default":
-            updated = False
-            # Default session, check if it needs to be (re)-created
-            if sess.expired():
-                sess = SessionManager.reset_default_session()
-                updated = True
-            if lang != sess.lang:
-                sess.lang = lang
-                updated = True
-            if updated:
-                SessionManager.update(sess)
-                SessionManager.sync(message)
-        else:
-            sess.lang = lang
+    def _validate_session(message: Message, lang: str) -> Session:
+        """Fold the inbound carrier into session state and return the round's session.
+
+        SESSION-2 §5.1: the only place a carrier is folded; a later fold of a
+        stale snapshot would revise the working session (§2.6).
+        """
+        lang = standardize_lang(lang)
+        sess = SessionManager.fold_inbound(message)
+        # SESSION-1 §3.2.7: the resolved tag travels with the utterance;
+        # session.lang stays as it is (§3.2.1: stable across the session)
+        message.data["lang"] = lang
+        if sess.is_default and sess.expired():
+            sess = SessionManager.reset_default_session()
             SessionManager.update(sess)
+            SessionManager.sync(message)
         sess.touch()
         return sess
 
-    def _handle_deactivate(self, message):
-        """internal helper, track if a skill asked to be removed from active list during intent match
-        in this case we want to avoid reactivating it again
-        This only matters in PipelineMatchers, such as fallback and converse
-        in those cases the activation is only done AFTER the match, not before unlike intents
+    def _handle_deactivate(self, message: Message) -> None:
+        """Record a skill that deactivated itself, so activation after the match skips it.
+
+        Matters for fallback and converse, which activate only after the match.
         """
         sess = SessionManager.get(message)
         skill_id = message.data.get("skill_id")
         self._deactivations[sess.session_id].append(skill_id)
 
-    def _emit_match_message(self, match: IntentHandlerMatch, message: Message, lang: str):
-        """
-        Emit a reply message for a matched intent, updating session and skill activation.
+    def _sync_handler_mutations(self, done_msg: Message, dispatch_msg: Message):
+        """SESSION-2 §2.6: merge the handler's session mutations into the round's session.
 
-        This method processes matched intents from either a pipeline matcher or an intent handler,
-        creating a reply message with matched intent details and managing skill activation.
-
-        Args:
-            match (IntentHandlerMatch): The matched intent object containing
-                utterance and matching information.
-            message (Message): The original messagebus message that triggered the intent match.
-            lang (str): The language of the pipeline plugin match
-
-        Details:
-            - Handles two types of matches: PipelineMatch and IntentHandlerMatch
-            - Creates a reply message with matched intent data
-            - Activates the corresponding skill if not previously deactivated
-            - Updates session information
-            - Emits the reply message on the messagebus
-
-        Side Effects:
-            - Modifies session state
-            - Emits a messagebus event
-            - Can trigger skill activation events
-
-        Returns:
-            None
+        The handler answers on the done-signal carrier. Only fields it owns are
+        taken: ``intent_context`` (CONTEXT-1 §5.3), ``response_mode`` and
+        removals from ``active_handlers`` (STOP-1 §4.4). Only the difference
+        against the dispatch snapshot is applied, so two handlers cannot clobber
+        each other with stale copies. An entry the pre-match prune dropped is
+        not put back, but a fresh entry under the same key is a real write.
         """
         try:
-            match = self.intent_plugins.transform(match)
-        except Exception as e:
-            LOG.error(f"Error in IntentTransformers: {e}")
+            carrier = session_carrier(done_msg)
+        except MalformedSession:
+            LOG.error("done-signal carries a malformed session; skipping the "
+                      "OVOS-SESSION-2 §2.6 completion sync")
+            return
+        if not carrier:
+            return
+
+        live = round_session(dispatch_msg)
+        carried_id = resolve_session_id(carrier)
+        if carried_id != live.resolved_session_id():
+            # §2.6 scopes the sync to the round's own session; folding another one's
+            # state would write it into this session
+            LOG.error(f"done-signal for the round on "
+                      f"'{live.resolved_session_id()}' carries session "
+                      f"'{carried_id}'; not syncing it")
+            return
+
+        baseline = dispatch_msg.context.get("session") or {}
+        base_ctx = baseline.get("intent_context") or {}
+        new_ctx = carrier.get("intent_context") or {}
+        # None is CONTEXT-1 §5.3's "remove this key" tombstone, not a value
+        changed = {k: v for k, v in new_ctx.items() if base_ctx.get(k) != v}
+        removed = {k: None for k in base_ctx if k not in new_ctx}
+        payload = {**changed, **removed}
+        for key, dropped in pruned_entries(dispatch_msg).items():
+            # only the stale carry-over of a pruned entry loses
+            if payload.get(key) == dropped:
+                payload.pop(key)
+        if payload:
+            with _CONTEXT_LOCK:
+                ctx = dict(live.intent_context or {})
+                SessionManager.merge_intent_context(ctx, payload)
+                _replace_intent_context(live, ctx)
+
+        if carrier.get("response_mode") != baseline.get("response_mode"):
+            live.response_mode = carrier.get("response_mode")
+
+        baseline_handlers = {h.get("skill_id") for h in baseline.get("active_handlers") or []}
+        carrier_handlers = {h.get("skill_id") for h in carrier.get("active_handlers") or []}
+        for skill_id in baseline_handlers - carrier_handlers:
+            live.remove_active_handler(skill_id)
+
+        SessionManager.update(live)
+        # the §8 terminal and §9.5 end-marker forward from dispatch_msg
+        dispatch_msg.context["session"] = live.serialize()
+
+    def _emit_utterance_handled(self, dispatch_msg: Message):
+        """PIPELINE-1 §9.5: emit ``ovos.utterance.handled`` after a handler's §8 terminal.
+
+        The dispatcher calls this right after the terminal is on the bus. The
+        no-match and cancel paths emit their own end-marker.
+        """
+        msg = dispatch_msg.forward(SpecMessage.UTTERANCE_HANDLED, {})
+        # no fold (SESSION-2 §2.6): stamp the working session with the tracked deactivations
+        live = close_round(dispatch_msg)
+        if live is not None:
+            for skill_id in self._deactivations.pop(live.session_id, None) or []:
+                if live.is_active(skill_id):
+                    live.deactivate_skill(skill_id)
+                # CONVERSE-1 §2.1: a self-deactivation also leaves converse_handlers; re-applied
+                # here like the active_handlers removal so it survives to the round's close
+                live.remove_converse_handler(skill_id)
+            msg.context["session"] = live.serialize()
+        self.bus.emit(msg)
+
+    def _missing_required_slots(self, match: IntentHandlerMatch,
+                                session_id: str, lang: str,
+                                intent_context: Optional[dict] = None) -> List[str]:
+        """PIPELINE-1 §6.2 backstop: the required slots absent from ``match.match_data``.
+
+        Required slots come from the INTENT-4 §10 manifest; an intent absent
+        from it has none. A slot that the live ``intent_context`` can fill
+        (CONTEXT-1 §7) counts as present, because that fill runs after this check.
+        """
+        if not match.skill_id or not match.match_type or ":" not in match.match_type:
+            return []
+        intent_name = match.match_type.split(":", 1)[-1]
+        required_slots = self.intent_manifest.get_required_slots(
+            session_id, match.skill_id, intent_name, lang)
+        if not required_slots:
+            return []
+        match_data = match.match_data or {}
+        from_context = self._context_supplied_slots(
+            match, session_id, lang, intent_context)
+        return [slot for slot in required_slots
+                if not match_data.get(slot) and not from_context.get(slot)]
+
+    def _context_supplied_slots(self, match: IntentHandlerMatch, session_id: str, lang: str,
+                                intent_context: Optional[dict]) -> dict:
+        """CONTEXT-1 §7: the slots the live ``intent_context`` can fill for ``match``."""
+        if not (isinstance(match, IntentHandlerMatch) and match.skill_id
+                and match.match_type):
+            return {}
+        intent_name = match.match_type.split(":", 1)[-1]
+        requires, _ = self.intent_manifest.get_context_requirements(
+            session_id, match.skill_id, intent_name, lang)
+        if not requires:
+            return {}
+        slot_names = self.intent_manifest.get_slot_names(
+            session_id, match.skill_id, intent_name, lang)
+        if not slot_names:
+            return {}
+        # judge "filled" on match_data: reply.data has framework fields that could collide
+        return context_supplied_slots(
+            intent_context=intent_context or {},
+            requires=requires,
+            slot_names=slot_names,
+            owner_id=match.skill_id,
+            filled_slots=match.match_data or {},
+        )
+
+    @staticmethod
+    def _apply_post_match_decay(sess: Session, pre_match_entries: dict) -> Session:
+        """CONTEXT-1 §4/§4.1: decrement the round session's context, skipping keys
+        refreshed since the ``pre_match_entries`` snapshot (compared by value).
+
+        Runs before the dispatch or any §9.3/§9.5 terminal is emitted. Takes the
+        session itself because a named session has no registry entry (SESSION-2 §2.2).
+        """
+        post_ctx = dict(sess.intent_context or {})
+        unchanged_keys = {k for k in pre_match_entries
+                          if k in post_ctx and post_ctx[k] == pre_match_entries[k]}
+        decrement_intent_context(post_ctx, only_keys=unchanged_keys)
+        _replace_intent_context(sess, post_ctx)
+        SessionManager.update(sess)
+        return sess
+
+    def _run_typed_slots_stage(self, message: Message, sess: Session) -> None:
+        """TRANSFORM-1 §3.7 typed-slots stage, run before the first matcher.
+
+        The selected transformer's map replaces any producer map. The closed-set
+        drop and validation apply to whichever map survives; it rides
+        ``message.data`` to dispatch (PIPELINE-1 §7.1).
+        """
+        # declared_slot_types scans every registered intent, so only compute it for a transformer
+        if self.typed_slots_plugins.selected is not None:
+            produced = self.typed_slots_plugins.transform(
+                message.data.get("utterances", []),
+                self.intent_manifest.declared_slot_types(sess.session_id),
+                sess)
+            if produced is not None:
+                message.data["typed_slots"] = produced
+
+        typed_slots = message.data.get("typed_slots")
+        if typed_slots is None:
+            return
+        if not isinstance(typed_slots, dict):
+            LOG.warning(f"discarding malformed typed_slots "
+                        f"(expected a map, got {type(typed_slots).__name__})")
+            message.data.pop("typed_slots")
+            return
+
+        # the library logs the dropped keys itself, in one warning naming them all
+        kept = drop_unregistered_typed_slots(typed_slots)
+        try:
+            validate_typed_slots(kept)
+        except MalformedTypedSlots as e:
+            LOG.warning(f"discarding malformed typed_slots: {e}")
+            message.data.pop("typed_slots")
+            return
+        message.data["typed_slots"] = kept
+
+    def _adopt_updated_session(self, updated, sess, message: Message,
+                               pipeline_id: Optional[str]):
+        """Return the round's session after ``Match.updated_session`` (SESSION-2 §5.1).
+
+        An updated_session for another session id is ignored. Deployment-owned
+        fields keep their pre-plugin values (PIPELINE-1 §5.5).
+        """
+        if updated.resolved_session_id() != sess.resolved_session_id():
+            LOG.error(
+                f"pipeline '{pipeline_id}' returned an updated_session "
+                f"for '{updated.resolved_session_id()}' but the round is "
+                f"running on '{sess.resolved_session_id()}'; ignoring "
+                f"the updated_session and continuing on the round's own "
+                f"session")
+            return sess
+        for field in _DEPLOYMENT_OWNED_SESSION_FIELDS:
+            setattr(updated, field, getattr(sess, field))
+        sess = SessionManager.update(updated)
+        open_round(message, sess)
+        SessionManager.bind(message, sess)
+        return sess
+
+    def _activate_on_dispatch(self, match, sess, reply: Message,
+                              pipeline_id: Optional[str]):
+        """Stamp the skill id on the dispatch and push the skill as active (PIPELINE-1 §7.1)."""
+        reply.context["skill_id"] = match.skill_id
+        # §7.1 push, suppressed per reserved intent_name (§7.3) and pre-spec producers
+        dispatched_intent = match.match_type.split(":", 1)[-1]
+        if match.skill_id not in self._deactivations[sess.session_id] and \
+                dispatched_intent not in _ACTIVATION_PUSH_SUPPRESSED and \
+                not _produces_reserved_name(pipeline_id):
+            sess.activate_skill(match.skill_id)
+            self.bus.emit(reply.forward(f"{match.skill_id}.activate"))
+
+    def _dispatch_match(self, match: IntentHandlerMatch, message: Message, lang: str,
+                        pipeline_id: Optional[str] = None,
+                        pre_match_entries: Optional[dict] = None) -> None:
+        """PIPELINE-1 §6.1 post-match steps: transform, activate, decay, emit
+        ``ovos.intent.matched`` (§9.2), then hand the dispatch to the IntentDispatcher.
+
+        The CONTEXT-1 §4.2 decrement runs before the dispatch reaches the bus,
+        so consumers see the decremented context. ``pre_match_entries`` is the
+        §4.1 snapshot that tells a mid-round refresh from an untouched entry.
+        """
+        with INTENT_TRANSFORM.measure():
+            try:
+                match = self.intent_plugins.transform(match)
+            except Exception:
+                LOG.exception("_dispatch_match failed")
 
         reply = None
-        sess = match.updated_session or SessionManager.get(message)
-        sess.lang = lang  # ensure it is updated
+        # §5.1: a committed updated_session replaces the working session; no fold here (§2.6)
+        sess = round_session(message)
+        if match.updated_session is not None:
+            sess = self._adopt_updated_session(match.updated_session, sess, message, pipeline_id)
+        # the match lang goes to reply.data and ovos.intent.matched, never sess.lang (SESSION-1 §3.2.1)
 
-        # Launch intent handler
         if match.match_type:
-            # keep all original message.data and update with intent match
             data = dict(message.data)
             data.update(match.match_data)
             reply = message.reply(match.match_type, data)
 
-            # upload intent metrics if enabled
-            create_daemon(self._upload_match_data, (match.utterance,
-                                                    match.match_type,
-                                                    lang,
-                                                    match.match_data))
+            if Configuration().get("open_data", {}).get("intent_urls"):
+                create_daemon(self._upload_match_data, (match.utterance,
+                                                        match.match_type,
+                                                        lang,
+                                                        match.match_data,
+                                                        sess.pipeline))
 
         if reply is not None:
             reply.data["utterance"] = match.utterance
             reply.data["lang"] = lang
 
-            # update active skill list
-            if match.skill_id:
-                # ensure skill_id is present in message.context
-                reply.context["skill_id"] = match.skill_id
+            with INTENT_ACTIVATION.measure():
+                if match.skill_id:
+                    self._activate_on_dispatch(match, sess, reply, pipeline_id)
+                # CONVERSE-1 §3.1: converse_handlers is stamped on every dispatch, unsuppressed
+                sess.add_converse_handler(match.skill_id)
 
-                # NOTE: do not re-activate if the skill called self.deactivate
-                # we could also skip activation if skill is already active,
-                # but we still want to update the timestamp
-                was_deactivated = match.skill_id in self._deactivations[sess.session_id]
-                if not was_deactivated:
-                    sess.activate_skill(match.skill_id)
-                    # emit event for skills callback -> self.handle_activate
-                    self.bus.emit(reply.forward(f"{match.skill_id}.activate"))
+            # CONTEXT-1 §7: fill unfilled slots from live context
+            self._apply_context_slots(match, sess, reply, lang)
 
-            # update Session if modified by pipeline
+            # CONTEXT-1 §4.2: decrement before dispatch
+            sess = self._apply_post_match_decay(sess, pre_match_entries or {})
+
             reply.context["session"] = sess.serialize()
 
-            # finally emit reply message
-            self.bus.emit(reply)
+            # §3.1/§7.1: attribute to the bare plugin id, not the session.pipeline entry
+            if pipeline_id:
+                reply.context["pipeline_id"] = _PIPELINE_RE.sub(
+                    '', _PIPELINE_MIGRATION_MAP.get(pipeline_id, pipeline_id))
 
-        else:  # upload intent metrics if enabled
-            create_daemon(self._upload_match_data, (match.utterance,
-                                                    "complete_intent_failure",
-                                                    lang,
-                                                    match.match_data))
+            skill_id = (match.skill_id
+                        or (match.match_data or {}).get("skill_id")
+                        or reply.msg_type.split(":", 1)[0])
+            intent_name = reply.msg_type.split(":", 1)[-1]
+            with INTENT_MATCHED_EMIT.measure():
+                self.bus.emit(reply.forward(SpecMessage.INTENT_MATCHED, {
+                    "skill_id": skill_id,
+                    "intent_name": intent_name,
+                    "lang": lang,
+                    "utterance": match.utterance,
+                    "slots": dict(match.match_data or {}),
+                    "pipeline_id": reply.context.get("pipeline_id"),
+                }))
+
+            with INTENT_HANDLER_SCHEDULE.measure():
+                self.intent_dispatcher.dispatch(reply, skill_id, intent_name)
+
+        else:
+            if Configuration().get("open_data", {}).get("intent_urls"):
+                create_daemon(self._upload_match_data, (match.utterance,
+                                                        "complete_intent_failure",
+                                                        lang,
+                                                        match.match_data,
+                                                        sess.pipeline))
 
     @staticmethod
-    def _upload_match_data(utterance: str, intent: str, lang: str, match_data: dict):
-        """if enabled upload the intent match data to a server, allowing users and developers
-        to collect metrics/datasets to improve the pipeline plugins and skills.
-
-        There isn't a default server to upload things too, users needs to explicitly configure one
+    def _upload_match_data(utterance: str, intent: str, lang: str, match_data: dict, pipeline: List[str]):
+        """Upload match data to the servers in ``open_data.intent_urls``, if configured.
 
         https://github.com/OpenVoiceOS/ovos-opendata-server
         """
@@ -372,200 +807,332 @@ class IntentService:
             "utterance": utterance,
             "intent": intent,
             "lang": lang,
-            "match_data": json.dumps(match_data, ensure_ascii=False)
+            "match_data": json.dumps(match_data, ensure_ascii=False),
+            "pipeline": "|".join(pipeline),
+            "core_version": OVOS_VERSION_STR
         }
         for url in endpoints:
             try:
-                # Add a timeout to prevent hanging
                 response = requests.post(url, data=data, headers=headers, timeout=3)
                 LOG.info(f"Uploaded intent metrics to '{url}' - Response: {response.status_code}")
             except Exception as e:
                 LOG.warning(f"Failed to upload metrics: {e}")
 
-    def send_cancel_event(self, message):
-        """
-        Emit events and play a sound when an utterance is canceled.
-
-        Logs the cancellation with the specific cancel word, plays a predefined cancel sound,
-        and emits multiple events to signal the utterance cancellation.
-
-        Parameters:
-            message (Message): The original message that triggered the cancellation.
-
-        Events Emitted:
-            - 'mycroft.audio.play_sound': Plays a cancel sound from configuration
-            - 'ovos.utterance.cancelled': Signals that the utterance was canceled
-            - 'ovos.utterance.handled': Indicates the utterance processing is complete
-
-        Notes:
-            - Uses the default cancel sound path 'snd/cancel.mp3' if not specified in configuration
-            - Ensures events are sent as replies to the original message
-        """
-        LOG.info("utterance canceled, cancel_word:" + message.context.get("cancel_word"))
-        # play dedicated cancel sound
+    def send_cancel_event(self, message: Message) -> None:
+        """PIPELINE-1 §6.4 cancellation: play the cancel sound, emit ``ovos.utterance.cancelled``, then the §9.5 end-marker."""
+        LOG.info(f"utterance canceled, cancel_word:{message.context.get('cancel_word')}")
         sound = Configuration().get('sounds', {}).get('cancel', "snd/cancel.mp3")
         # NOTE: message.reply to ensure correct message destination
         self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
-        self.bus.emit(message.reply("ovos.utterance.cancelled"))
-        self.bus.emit(message.reply("ovos.utterance.handled"))
+        # TRANSFORM-1 §8.2: carry cancel_reason and cancel_by from the §8.1 signal
+        cancel_data = {}
+        if message.context.get("cancel_reason") is not None:
+            cancel_data["cancel_reason"] = message.context["cancel_reason"]
+        if message.context.get("cancel_by") is not None:
+            cancel_data["cancel_by"] = message.context["cancel_by"]
+        self.bus.emit(message.reply(SpecMessage.UTTERANCE_CANCELLED, cancel_data))
+        self.bus.emit(message.reply(SpecMessage.UTTERANCE_HANDLED))
 
-    def handle_utterance(self, message: Message):
-        """Main entrypoint for handling user utterances
+    @staticmethod
+    def _stamp_utterance_id(message: Message) -> str:
+        """PIPELINE-1 §9.1.1: stamp a fresh ``context.utterance_id`` at lifecycle entry, replacing any supplied one."""
+        prior = message.context.get("utterance_id")
+        uid = str(uuid4())
+        if prior:
+            LOG.debug(f"replacing supplied utterance_id '{prior}' with '{uid}' "
+                      f"at lifecycle entry (OVOS-PIPELINE-1 §9.1.1)")
+        message.context["utterance_id"] = uid
+        return uid
 
-        Monitor the messagebus for 'recognizer_loop:utterance', typically
-        generated by a spoken interaction but potentially also from a CLI
-        or other method of injecting a 'user utterance' into the system.
+    def _match_rejected(self, match, sess, lang: str) -> Optional[str]:
+        """Return why a plugin's match is refused, or None to accept it."""
+        if not match.match_type:
+            LOG.warning(f"{type(match).__name__} has an empty match_type; skipping")
+            return "empty match_type"
+        if match.skill_id and match.skill_id in (sess.blacklisted_skills or []):
+            return f"skill blacklisted by session '{sess.session_id}'"
+        is_intent = isinstance(match, IntentHandlerMatch)
+        if is_intent and match.match_type in (sess.blacklisted_intents or []):
+            return f"intent blacklisted by session '{sess.session_id}'"
+        # §6.2: a missing required slot counts as a decline
+        missing = self._missing_required_slots(
+            match, sess.session_id, lang, intent_context=sess.intent_context)
+        if missing:
+            return f"missing required slots {missing} (§6.2)"
+        # CONTEXT-1 §6: gates come from the manifest
+        if is_intent and match.skill_id:
+            intent_name = match.match_type.split(":", 1)[-1]
+            requires, excludes = self.intent_manifest.get_context_requirements(
+                sess.session_id, match.skill_id, intent_name, lang)
+            if (requires or excludes) and not gate_satisfied(
+                    sess.intent_context or {}, requires, excludes,
+                    owner_id=match.skill_id):
+                return "context gate unsatisfied"
+        return None
 
-        Utterances then work through this sequence to be handled:
-        1) UtteranceTransformers can modify the utterance and metadata in message.context
-        2) MetadataTransformers can modify the metadata in message.context
-        3) Language is extracted from message
-        4) Active skills attempt to handle using converse()
-        5) Padatious high match intents (conf > 0.95)
-        6) Adapt intent handlers
-        7) CommonQuery Skills
-        8) High Priority Fallbacks
-        9) Padatious near match intents (conf > 0.8)
-        10) General Fallbacks
-        11) Padatious loose match intents (conf > 0.5)
-        12) Catch all fallbacks including Unknown intent handler
-
-        If all these fail the complete_intent_failure message will be sent
-        and a generic error sound played.
-
-        Args:
-            message (Message): The messagebus data
-        """
-        # Get utterance utterance_plugins additional context
-        message = self._handle_transformers(message)
-
-        if message.context.get("canceled"):
-            self.send_cancel_event(message)
+    def _drop_finished_matches(self, session_id: str):
+        """Forget this session's finished single-flight match calls (§6.2); running ones stay."""
+        if not self._match_inflight:
             return
+        for key in [k for k in self._match_inflight if k[1] == session_id]:
+            future = self._match_inflight.get(key)
+            if future is not None and future.done():
+                self._match_inflight.pop(key, None)
 
-        # tag language of this utterance
-        lang = self.disambiguate_lang(message)
+    @UTTERANCE_DISPATCH.timed
+    def handle_utterance(self, message: Message):
+        """Handle a user utterance: transform it, resolve the language, then try each
+        pipeline matcher in order until one matches. With no match, emit
+        ``send_complete_intent_failure``."""
+        with UTTERANCE_PREPROCESS.measure():
+            # §9.1.1: stamp once, before anything derives from this Message and
+            # before the carrier check, so a dropped Message's end-marker has one
+            uid = self._stamp_utterance_id(message)
 
-        utterances = message.data.get('utterances', [])
-        LOG.info(f"Parsing utterance: {utterances}")
+            # SESSION-1 §2.5: drop a non-object carrier before SessionManager reads it.
+            # PIPELINE-1 §9.5 still owes one end-marker, with no §8 terminal.
+            carrier = message.context.get("session")
+            if carrier is not None and not isinstance(carrier, dict):
+                LOG.warning(f"OVOS-SESSION-1 §2.5: malformed session carrier on "
+                            f"{message.msg_type} (got {type(carrier).__name__}, "
+                            f"expected object); dropping utterance")
+                self.bus.emit(message.forward(SpecMessage.UTTERANCE_HANDLED, {}))
+                return
 
-        stopwatch = Stopwatch()
+            with UTTERANCE_TRANSFORM.measure():
+                message = self._handle_transformers(message)
 
-        # get session
-        sess = self._validate_session(message, lang)
-        message.context["session"] = sess.serialize()
+            # the transformer services replace message.context wholesale, which can drop the id
+            if message.context.get("utterance_id") != uid:
+                LOG.debug("transformer chain dropped utterance_id; re-asserting")
+                message.context["utterance_id"] = uid
 
-        # match
-        match = None
-        with stopwatch:
+            if message.context.get("canceled"):
+                self.send_cancel_event(message)
+                return
+
+            with LANGUAGE_RESOLUTION.measure():
+                lang = self.disambiguate_lang(message)
+
+            utterances = message.data.get('utterances', [])
+            LOG.info(f"Parsing utterance: {utterances}")
+
+            stopwatch = Stopwatch()
+
+        # SESSION-2 §5.1 arrival; the carrier is a JSON object here, so this cannot raise MalformedSession
+        with SESSION_VALIDATION.measure():
+            sess = self._validate_session(message, lang)
+        # SESSION-2 §2.2: a named session lives only in this round cache
+        open_round(message, sess)
+        # every ``SessionManager.get(message)`` this round must see this object, not a rebuild of the stale carrier
+        SessionManager.bind(message, sess)
+
+        # CONTEXT-1 §4 pre-match prune: every matcher sees the same gating snapshot
+        intent_ctx = dict(sess.intent_context or {})
+        prune_intent_context(intent_ctx)
+        # SESSION-2 §2.6: the completion sync must not restore what the prune removed
+        record_pruned(message, {k: v for k, v in (sess.intent_context or {}).items()
+                                if k not in intent_ctx})
+        # §4.1: deep value snapshot, so a mid-dispatch refresh is exempt from decay
+        pre_match_entries = copy.deepcopy(intent_ctx)
+        _replace_intent_context(sess, intent_ctx)
+        SessionManager.update(sess)
+        with SESSION_STAMP.measure():
+            message.context["session"] = sess.serialize()
+
+        self._run_typed_slots_stage(message, sess)
+
+        # the no-match terminal (§9.3/§9.5) waits for the §4.2 decay
+        unmatched = False
+        with stopwatch, SKILL_SELECTION.measure() as selection_measurement:
             self._deactivations[sess.session_id] = []
-            # Loop through the matching functions until a match is found.
-            for pipeline, match_func in self.get_pipeline(session=sess):
-                langs = [lang]
-                if self.config.get("multilingual_matching"):
-                    # if multilingual matching is enabled, attempt to match all user languages if main fails
-                    langs += [l for l in get_valid_languages() if l != lang]
+            with INTENT_PIPELINE_BUILD.measure():
+                pipeline_matchers = self.get_pipeline(session=sess)
+            langs = [lang]
+            if self.config.get("multilingual_matching"):
+                # try the other enabled languages if the main one fails
+                langs += [candidate for candidate in get_valid_languages()
+                          if candidate != lang]
+            for pipeline, match_func in pipeline_matchers:
                 for intent_lang in langs:
-                    match = match_func(utterances, intent_lang, message)
+                    try:
+                        # time the bounded call, not the plugin call: timeouts and declines are real latency
+                        with (INTENT_MATCHING.measure(),
+                              pipeline_matching_histogram(
+                                  _PIPELINE_MIGRATION_MAP.get(pipeline, pipeline)
+                              ).measure()):
+                            match = self._call_match_bounded(
+                                pipeline, match_func, utterances, intent_lang,
+                                message, sess.session_id)
+                    except Exception:
+                        # a broken matcher must not abort the utterance
+                        LOG.exception(f"{match_func} raised while matching "
+                                      f"'{intent_lang}'; treating as no-match")
+                        match = None
                     if match:
                         LOG.info(f"{pipeline} match ({intent_lang}): {match}")
-                        if match.skill_id and match.skill_id in sess.blacklisted_skills:
-                            LOG.debug(
-                                f"ignoring match, skill_id '{match.skill_id}' blacklisted by Session '{sess.session_id}'")
-                            continue
-                        if isinstance(match, IntentHandlerMatch) and match.match_type in sess.blacklisted_intents:
-                            LOG.debug(
-                                f"ignoring match, intent '{match.match_type}' blacklisted by Session '{sess.session_id}'")
+                        reason = self._match_rejected(match, sess, intent_lang)
+                        if reason:
+                            LOG.debug(f"ignoring match '{match.match_type}': {reason}")
                             continue
                         try:
-                            self._emit_match_message(match, message, intent_lang)
+                            # FakeBus and the in-process bus run handlers inside emit()
+                            selection_measurement.pause()
+                            with INTENT_DISPATCH.measure():
+                                self._dispatch_match(
+                                    match, message, intent_lang, pipeline_id=pipeline,
+                                    pre_match_entries=pre_match_entries)
                             break
-                        except:
+                        except Exception:
+                            selection_measurement.resume()
                             LOG.exception(f"{match_func} returned an invalid match")
                 else:
                     LOG.debug(f"no match from {match_func}")
                     continue
                 break
             else:
-                # Nothing was able to handle the intent
-                # Ask politely for forgiveness for failing in this vital task
-                message.data["lang"] = lang
-                self.send_complete_intent_failure(message)
+                unmatched = True
+                selection_measurement.pause()
 
         LOG.debug(f"intent matching took: {stopwatch.time}")
 
-        # sync any changes made to the default session, eg by ConverseService
-        if sess.session_id == "default":
-            SessionManager.sync(message)
-        elif sess.session_id in self._deactivations:
-            self._deactivations.pop(sess.session_id)
-        return match, message.context, stopwatch
+        self._drop_finished_matches(sess.session_id)
+
+        # CONTEXT-1 §4.2 no-match path; a match decays in _dispatch_match
+        if unmatched:
+            self._apply_post_match_decay(sess, pre_match_entries)
+            message.data["lang"] = lang
+            # §9.5: the end-marker carries the decayed session (for a named session, the only copy the client gets)
+            message.context["session"] = sess.serialize()
+            self.send_complete_intent_failure(message)
+            close_round(message)
+
+        with UTTERANCE_FINALIZE.measure():
+            # sync default-session changes, eg by ConverseService
+            if sess.session_id == "default":
+                SessionManager.sync(message)
+            else:
+                self._deactivations.pop(sess.session_id, None)
 
     def send_complete_intent_failure(self, message):
-        """Send a message that no skill could handle the utterance.
+        """PIPELINE-1 §9.3 no-match terminal: error sound, ``ovos.intent.unmatched``, then the §9.5 end-marker.
 
-        Args:
-            message (Message): original message to forward from
+        The ovos-spec-tools MIGRATION_MAP re-delivers ``unmatched`` as the legacy
+        ``complete_intent_failure``.
         """
         sound = Configuration().get('sounds', {}).get('error', "snd/error.mp3")
         # NOTE: message.reply to ensure correct message destination
         self.bus.emit(message.reply('mycroft.audio.play_sound', {"uri": sound}))
-        self.bus.emit(message.reply('complete_intent_failure', message.data))
-        self.bus.emit(message.reply("ovos.utterance.handled"))
+        self.bus.emit(message.reply(SpecMessage.INTENT_UNMATCHED, message.data))
+        self.bus.emit(message.reply(SpecMessage.UTTERANCE_HANDLED))
+
+    def _apply_context_slots(self, match: IntentHandlerMatch, sess: Session, reply: Message, lang: str) -> None:
+        """CONTEXT-1 §7: fill unfilled slots of ``reply.data`` from ``sess.intent_context``,
+        for engines that do not implement §7 themselves."""
+        supplied = self._context_supplied_slots(
+            match, sess.session_id, lang, sess.intent_context)
+        for key, value in supplied.items():
+            reply.data[key] = value
+        if supplied:
+            LOG.debug(f"context-supplied slots (§7): {supplied}")
 
     @staticmethod
     def handle_add_context(message: Message):
-        """Add context
+        """Add a context item (``data['context']``, optional alias ``data['word']``).
 
-        Args:
-            message: data contains the 'context' item to add
-                     optionally can include 'word' to be injected as
-                     an alias for the context item.
+        LEGACY-COMPAT (CONTEXT-1 §5.0): not a spec topic. Older ovos-workshop
+        ``set_context()`` emits it. For modern emitters that already wrote the
+        session it is an idempotent re-set that refreshes the decay stamp (§5.3).
         """
         entity = {'confidence': 1.0}
         context = message.data.get('context')
         word = message.data.get('word') or ''
         origin = message.data.get('origin') or ''
-        # if not a string type try creating a string from it
         if not isinstance(word, str):
             word = str(word)
         entity['data'] = [(word, context)]
         entity['match'] = word
         entity['key'] = word
         entity['origin'] = origin
-        sess = SessionManager.get(message)
-        sess.context.inject_context(entity)
+        sess = round_session(message)
+        # one critical section with inject_context() (an RLock, so the nested calls
+        # reacquire it), or a concurrent skill-side write between read and
+        # reassign is lost
+        with _CONTEXT_LOCK:
+            sess.context.inject_context(entity)
+            # ADAPT's munged key and CONTEXT-1's resolved key never coincide, so write
+            # both, with one fresh expires_at (an entry without one never expires)
+            context_cfg = Configuration().get('context', {})
+            timeout_s = context_cfg.get('timeout', 2) * 60
+            ctx = dict(sess.intent_context or {})
+            munged_entry = {"value": word or context}
+            expires_at = time.time() + timeout_s if timeout_s > 0 else None
+            if expires_at is not None:
+                munged_entry["expires_at"] = expires_at
+            ctx[context] = munged_entry
+            # the declarative gate looks up the resolved private key; write it too when
+            # the producer names the original key and a skill_id
+            key = message.data.get('key')
+            skill_id = message.context.get('skill_id')
+            if key and skill_id:
+                resolved = resolve_key(key, "private", skill_id)
+                if resolved:
+                    # fall back to the original key: the munged spelling must not leak into §7 slot injection
+                    resolved_entry = {"value": word or key}
+                    if expires_at is not None:
+                        resolved_entry["expires_at"] = expires_at
+                    ctx[resolved] = resolved_entry
+            _replace_intent_context(sess, ctx)
 
     @staticmethod
     def handle_remove_context(message: Message):
-        """Remove specific context
+        """Remove the context item ``data['context']``.
 
-        Args:
-            message: data contains the 'context' item to remove
+        LEGACY-COMPAT (CONTEXT-1 §5.0), symmetric with ``handle_add_context``;
+        re-applying a removal the session already carries is a no-op.
         """
         context = message.data.get('context')
         if context:
-            sess = SessionManager.get(message)
-            sess.context.remove_context(context)
+            sess = round_session(message)
+            # lock across the whole read-modify-write, as in handle_add_context
+            with _CONTEXT_LOCK:
+                sess.context.remove_context(context)
+                ctx = dict(sess.intent_context or {})
+                ctx.pop(context, None)
+                # also the resolved private key, if the producer named it
+                key = message.data.get('key')
+                skill_id = message.context.get('skill_id')
+                if key and skill_id:
+                    resolved = resolve_key(key, "private", skill_id)
+                    if resolved:
+                        ctx.pop(resolved, None)
+                _replace_intent_context(sess, ctx)
 
     @staticmethod
     def handle_clear_context(message: Message):
         """Clears all keywords from context """
-        sess = SessionManager.get(message)
-        sess.context.clear_context()
+        sess = round_session(message)
+        with _CONTEXT_LOCK:
+            sess.context.clear_context()
+            _replace_intent_context(sess, {})
 
-    def handle_get_intent(self, message):
-        """Get intent from either adapt or padatious.
+    def handle_get_intent(self, message: Message) -> None:
+        """Reply with the intent the pipeline would match for ``data['utterance']``; runs no handler.
 
-        Args:
-            message (Message): message containing utterance
+        ``data['exclude_pipeline']`` (list of substrings, e.g. ["converse"]) skips
+        matching stages, so a conversing skill can probe without re-entering converse.
         """
         utterance = message.data["utterance"]
         lang = get_message_lang(message)
         sess = SessionManager.get(message)
-        match = None
-        # Loop through the matching functions until a match is found.
+        excluded = message.data.get("exclude_pipeline") or []
+        if isinstance(excluded, str):
+            excluded = [excluded]
+        else:
+            excluded = [x for x in excluded if isinstance(x, str) and x]
         for pipeline, match_func in self.get_pipeline(session=sess):
+            if excluded and any(x in pipeline for x in excluded):
+                continue
             s = time.monotonic()
             match = match_func([utterance], lang, message)
             LOG.debug(f"matching '{pipeline}' took: {time.monotonic() - s} seconds")
@@ -582,11 +1149,14 @@ class IntentService:
                     self.bus.emit(m)
                     return
                 LOG.error(f"bad pipeline match! {match}")
-        # signal intent failure
         self.bus.emit(message.reply("intent.service.intent.reply",
                                     {"intent": None, "utterance": utterance}))
 
-    def shutdown(self):
+    def shutdown(self) -> None:
+        for executor in (self._match_executors or {}).values():
+            executor.shutdown(wait=False)
+        self.intent_dispatcher.shutdown()
+        self.intent_manifest.shutdown()
         self.utterance_plugins.shutdown()
         self.metadata_plugins.shutdown()
         for pipeline in self.pipeline_plugins.values():
@@ -603,7 +1173,7 @@ class IntentService:
                     LOG.warning(f"Failed to shutdown pipeline {pipeline}: {e}")
                     continue
 
-        self.bus.remove('recognizer_loop:utterance', self.handle_utterance)
+        self.bus.remove(SpecMessage.UTTERANCE, self.handle_utterance)
         self.bus.remove('add_context', self.handle_add_context)
         self.bus.remove('remove_context', self.handle_remove_context)
         self.bus.remove('clear_context', self.handle_clear_context)
@@ -612,25 +1182,31 @@ class IntentService:
         self.status.set_stopping()
 
 
-def launch_standalone():
+def launch_standalone() -> None:
+    """Run the intent service on its own, as ``ovos-intent-service``."""
     from ovos_bus_client import MessageBusClient
     from ovos_utils import wait_for_exit_signal
-    from ovos_config.locale import setup_locale
     from ovos_utils.log import init_service_logger
+    from ovos_utils.prometheus import start_metrics_server, stop_metrics_server
 
     LOG.info("Launching IntentService in standalone mode")
     init_service_logger("intents")
-    setup_locale()
 
-    bus = MessageBusClient()
-    bus.run_in_thread()
-    bus.connected_event.wait()
+    # no-op unless OVOS_METRICS_ENABLED is set
+    metrics_server = start_metrics_server([("core", performance_histograms)])
 
-    intents = IntentService(bus)
+    try:
+        bus = MessageBusClient()
+        bus.run_in_thread()
+        bus.connected_event.wait()
 
-    wait_for_exit_signal()
+        intents = IntentService(bus)
 
-    intents.shutdown()
+        wait_for_exit_signal()
+
+        intents.shutdown()
+    finally:
+        stop_metrics_server(metrics_server)
 
     LOG.info('IntentService shutdown complete!')
 
