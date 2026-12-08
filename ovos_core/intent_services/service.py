@@ -227,10 +227,6 @@ class IntentService:
         # would register the SessionManager handlers twice
         if SessionManager.bus is not self.bus:
             SessionManager.connect_to_bus(self.bus)
-        # OVOS-SESSION-2 §2.3, §3.2: this process owns the default-session
-        # store, so its bus clients put the stored default session on a
-        # Message that has none
-        SessionManager.owns_default_session = True
 
         self.bus.on(SpecMessage.UTTERANCE, self.handle_utterance)
 
@@ -1182,7 +1178,6 @@ class IntentService:
         self.bus.remove('remove_context', self.handle_remove_context)
         self.bus.remove('clear_context', self.handle_clear_context)
         self.bus.remove('intent.service.intent.get', self.handle_get_intent)
-        SessionManager.owns_default_session = False
 
         self.status.set_stopping()
 
