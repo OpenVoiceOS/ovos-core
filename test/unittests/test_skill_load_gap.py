@@ -33,6 +33,7 @@ def _manager():
     # what __init__ sets for the load pass's candidate queue
     manager._plugin_skills_lock = threading.RLock()
     manager._queued_plugin_skills = {}
+    manager._plugin_skill_attempt_tokens = {}
     return manager
 
 

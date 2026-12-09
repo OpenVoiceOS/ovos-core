@@ -135,6 +135,9 @@ class SkillManager(Thread):
         # skill id -> token of the candidate a discovery pass queued and no
         # worker has started yet; an uninstall sweep withdraws the token
         self._queued_plugin_skills: Dict[str, object] = {}
+        # skill id -> token of the queued candidate the current attempt (a
+        # reservation, then a tracked loader) was started from
+        self._plugin_skill_attempt_tokens: Dict[str, object] = {}
         #: installed version each loaded plugin skill was built from
         self._plugin_skill_versions: Dict[str, str] = {}
         # skill_id -> (attempt_count, last_attempt_time) of loads that raised
@@ -256,6 +259,8 @@ class SkillManager(Thread):
             self._loading_plugin_skills.add(skill_id)
             self._plugin_skill_last_serial += 1
             self._plugin_skill_serials[skill_id] = self._plugin_skill_last_serial
+            # a new attempt: a candidate's token is attached by its caller
+            self._plugin_skill_attempt_tokens.pop(skill_id, None)
             # an older uninstall verdict must not discard this attempt
             self._plugin_skill_unload_pending.discard(skill_id)
             return True
@@ -529,6 +534,9 @@ class SkillManager(Thread):
                 return False
             if not self._reserve_plugin_skill_load(skill_id):
                 return False
+            # the attempt keeps the candidate's identity, so an uninstall
+            # sweep that saw it queued still judges it once it has started
+            self._plugin_skill_attempt_tokens[skill_id] = token
         return self._load_plugin_skill(skill_id, skill_plugin, reserved=True,
                                        version=version,
                                        version_read=True) is not None
@@ -587,6 +595,7 @@ class SkillManager(Thread):
                     self.plugin_skills[skill_id] = skill_loader
                 else:
                     self._plugin_skill_serials.pop(skill_id, None)
+                    self._plugin_skill_attempt_tokens.pop(skill_id, None)
                 self._loading_plugin_skills.discard(skill_id)
             if abandoned:
                 # not a failure: a reinstall must load on the next scan
@@ -893,6 +902,12 @@ class SkillManager(Thread):
             gone = [skill_id for skill_id, serial in judged.items()
                     if skill_id not in installed
                     and self._plugin_skill_serials.get(skill_id) == serial]
+            # a candidate that was queued when this pass looked and that a
+            # worker has claimed since: its attempt (loading, or loaded) carries
+            # the token this pass saw, so the verdict reaches it
+            gone += [skill_id for skill_id, token in queued.items()
+                     if skill_id not in installed and skill_id not in judged
+                     and self._plugin_skill_attempt_tokens.get(skill_id) is token]
             removed = [skill_id for skill_id in gone if skill_id in self.plugin_skills]
             # detach under the deciding lock and keep the loader, not the id:
             # a replacement may be loaded under the same id once it is untracked
@@ -900,6 +915,7 @@ class SkillManager(Thread):
                         for skill_id in removed]
             for skill_id in removed:
                 self._plugin_skill_serials.pop(skill_id, None)
+                self._plugin_skill_attempt_tokens.pop(skill_id, None)
             # a failed load leaves a backoff record, which a reinstall must not wait out
             stale_failures = [skill_id for skill_id in self._plugin_skill_failures
                               if skill_id not in installed]

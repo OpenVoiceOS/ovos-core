@@ -93,6 +93,7 @@ class TestParallelSkillLoad(TestCase):
         def build(skill_id: str, init_bus: bool = True, skill_class=None) -> Mock:
             loader = Mock(spec=SkillLoader)
             loader.skill_id = skill_id
+            loader.instance = Mock()  # what an unload shuts down
             loader.runtime_requirements.network_before_load = False
             loader.runtime_requirements.internet_before_load = False
 
@@ -271,6 +272,30 @@ class TestParallelSkillLoad(TestCase):
         messages: List[Optional[str]] = [call.args[0] for call in self.log.info.call_args_list]
         self.assertIn("Loading 3 skills with 3 parallel workers", messages)
 
+    def test_a_real_configuration_patch_applies_to_the_next_pass(self) -> None:
+        """No stub: the setting arrives the way a running core gets it, a configuration.patch."""
+        from ovos_bus_client.message import Message
+
+        skills = dict(Configuration().get('skills', {}))
+        default_skills = Configuration.default.get('skills', {})
+        had_default = 'parallel_load_workers' in default_skills
+
+        def undo():
+            # ovos-config merges the layers into its default layer in place,
+            # so the patched key outlives the patch; take it out again
+            if not had_default:
+                default_skills.pop('parallel_load_workers', None)
+            Configuration._invalidate_cache()
+
+        self.addCleanup(undo)
+        self._loaders(lambda skill_id: True)
+        self._scan(['first.skill'])
+        self.assertEqual(self.load_threads['first.skill'], threading.current_thread().name)
+        Configuration.patch(Message('configuration.patch',
+                                    {'config': {'skills': dict(skills, parallel_load_workers=4)}}))
+        self._scan(['second.skill', 'third.skill'])
+        self.assertTrue(self.load_threads['second.skill'].startswith('skill-load'))
+
     def test_load_threads_are_daemons(self) -> None:
         """The interpreter does not wait for them at exit."""
         self._workers(2)
@@ -317,6 +342,77 @@ class TestParallelSkillLoad(TestCase):
         # a reinstall is a fresh candidate and loads on the next pass
         self.assertEqual(self._scan(['one.skill', 'two.skill', 'queued.skill']), ['queued.skill'])
 
+    def _claim_during_sweep(self, finish_before_verdict: bool) -> List[List[str]]:
+        """A worker claims the queued skill after the sweep snapshotted the queue.
+
+        Two workers hold `one.skill` and `two.skill`; `queued.skill` waits.
+        The sweep's package read (after its snapshot) frees `one.skill`'s
+        worker, which claims `queued.skill`; the sweep then decides with
+        `queued.skill` uninstalled. Returns what the pass loaded.
+        """
+        self._workers(2)
+        release_one = threading.Event()
+        release_rest = threading.Event()
+        queued_started = threading.Event()
+        queued_done = threading.Event()
+        both_busy = threading.Barrier(3, timeout=5)
+
+        def load(skill_id: str) -> bool:
+            if skill_id == 'one.skill':
+                both_busy.wait()
+                release_one.wait(5)
+            elif skill_id == 'two.skill':
+                both_busy.wait()
+                release_rest.wait(5)
+            else:
+                queued_started.set()
+                if not finish_before_verdict:
+                    release_rest.wait(5)
+            return True
+
+        self._loaders(load)
+        original_load = self.manager._load_plugin_skill
+
+        def load_plugin_skill(skill_id, *args, **kwargs):
+            try:
+                return original_load(skill_id, *args, **kwargs)
+            finally:
+                if skill_id == 'queued.skill':
+                    queued_done.set()
+
+        self.manager._load_plugin_skill = load_plugin_skill
+        result: List[List[str]] = []
+        scan = threading.Thread(target=lambda: result.append(
+            self._scan(['one.skill', 'two.skill', 'queued.skill'])))
+        scan.start()
+        both_busy.wait()
+
+        def read_packages():
+            # the snapshot is taken; now a worker claims the queued candidate
+            release_one.set()
+            self.assertTrue(queued_started.wait(5))
+            if finish_before_verdict:
+                self.assertTrue(queued_done.wait(5))
+            return {'one.skill': Mock(), 'two.skill': Mock()}
+
+        with patch('ovos_core.skill_manager.find_skill_plugins', side_effect=read_packages), \
+                patch('ovos_core.skill_upgrades.declared_skill_plugins',
+                      return_value={'one.skill', 'two.skill'}):
+            self.manager._unload_undiscoverable_plugin_skills()
+        release_rest.set()
+        scan.join(10)
+        return result
+
+    def test_a_candidate_claimed_during_the_sweep_is_discarded_when_its_load_ends(self) -> None:
+        result = self._claim_during_sweep(finish_before_verdict=False)
+        self.assertEqual(result[0], ['one.skill', 'two.skill'])
+        self.assertNotIn('queued.skill', self.manager.plugin_skills)
+
+    def test_a_candidate_claimed_and_loaded_during_the_sweep_is_unloaded(self) -> None:
+        self._claim_during_sweep(finish_before_verdict=True)
+        self.assertNotIn('queued.skill', self.manager.plugin_skills)
+        self.assertNotIn('queued.skill', self.manager._plugin_skill_attempt_tokens)
+
     def test_a_sweep_keeps_a_candidate_queued_after_it_looked(self) -> None:
         """A token queued after the sweep's snapshot belongs to a reinstall."""
         token = object()
@@ -355,7 +451,7 @@ class TestParallelLoadDoesNotHoldExit(TestCase):
             queued = [("hung.skill", object, object()), ("other.skill", object, object())]
             threading.Thread(target=SkillManager._load_candidates_in_parallel,
                              args=(fake, queued, {}, 2), daemon=True).start()
-            started.wait(10)
+            assert started.wait(10), "the hanging load never started"
             print("exiting")
         """)
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
