@@ -52,9 +52,10 @@ By default a discovery pass loads one skill after another. Set `skills.parallel_
 {"skills": {"parallel_load_workers": 4}}
 ```
 
-- `1`, the default, keeps the sequential load. `0`, a negative number or a value that is not a whole number also mean `1`. The value is read again on each pass.
+- `1`, the default, keeps the sequential load. `0`, a negative number, a fraction such as `2.5` or a value that is not a number also mean `1`. The value is read from the current configuration on each pass, so a reloaded `mycroft.conf` applies to the next pass.
 - The workers are threads of the `ovos-core` process (`SkillManager._load_candidate_skill`), so they share one interpreter lock. They gain the most where a skill waits: a bus round trip, a file or network read in `initialize()`. Two skills that only compute in Python take as long as before. Measure with your skill set before you raise the value.
-- A skill is reserved when a worker starts it, not when the pass queues it. A skill that waits for a worker is not in `_loading_plugin_skills`, so a sweep that refuses it in the meantime drops it before it loads.
+- A skill is reserved when a worker starts it, not when the pass queues it. A skill that waits for a worker is not in `_loading_plugin_skills`. If its package is uninstalled while it waits, the uninstall sweep (`_unload_undiscoverable_plugin_skills`) withdraws it and it never loads; a reinstall queues it again on a later pass.
+- The workers are daemon threads, so a skill whose `initialize()` never returns does not keep the process from exiting.
 - The pass returns the loaded IDs in discovery order and sends one `mycroft.skills.train` after every load in the pass has finished. `mycroft.skills.initialized` and the ready status still come after the whole first pass.
 - A skill's `__init__` and `initialize()` can now run at the same time as those of another skill. A skill that changes shared state there, for example a module-level variable, must protect it with a lock.
 - When the manager stops, the skills that no worker has started are not loaded.

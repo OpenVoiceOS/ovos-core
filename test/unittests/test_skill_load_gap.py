@@ -8,6 +8,7 @@ no load decision reads, and ``wait_for_intent_service`` asked the in-process
 intent service over the bus, sleeping a second after every miss.
 """
 import time
+import threading
 from threading import Event, RLock
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -29,6 +30,9 @@ def _manager():
     manager.intents = None
     manager._upgrades = skill_upgrades.UpgradeTracker()
     manager._upgrades._distribution_versions = {}
+    # what __init__ sets for the load pass's candidate queue
+    manager._plugin_skills_lock = threading.RLock()
+    manager._queued_plugin_skills = {}
     return manager
 
 

@@ -75,10 +75,17 @@ class TestParallelSkillLoad(TestCase):
         SessionManager.bus = None
 
     def _workers(self, value) -> None:
-        config = deepcopy(dict(self.manager.config))
-        config.setdefault('skills', {})
-        config['skills'] = dict(config['skills'], parallel_load_workers=value)
-        self.manager.config = config
+        """What a reloaded ``mycroft.conf`` would now say for the setting.
+
+        ``Configuration()`` is what the manager reads on each pass; it is
+        replaced by the real merged configuration with this one key changed.
+        """
+        self.workers_setting = value
+        merged = dict(Configuration())
+        merged['skills'] = dict(merged.get('skills', {}), parallel_load_workers=value)
+        config = patch('ovos_core.skill_manager.Configuration', return_value=merged)
+        config.start()
+        self.addCleanup(config.stop)
 
     def _loaders(self, load: Callable[[str], bool]) -> None:
         """Every loader built runs `load(skill_id)` as its `.load()`."""
@@ -108,11 +115,22 @@ class TestParallelSkillLoad(TestCase):
         self.assertEqual(self.manager.skill_load_workers, 1)
 
     def test_values_that_are_not_a_positive_whole_number_mean_one(self) -> None:
-        for value in (0, -3, None, "many", True, [2]):
+        for value in (0, -3, None, "many", True, [2], 2.5, "2.5", float("inf")):
             self._workers(value)
             self.assertEqual(self.manager.skill_load_workers, 1, value)
         self._workers("4")
         self.assertEqual(self.manager.skill_load_workers, 4)
+        self._workers(3.0)
+        self.assertEqual(self.manager.skill_load_workers, 3)
+
+    def test_a_reloaded_setting_applies_to_the_next_pass(self) -> None:
+        self._loaders(lambda skill_id: True)
+        self._scan(['first.skill'])
+        self.assertEqual(self.load_threads['first.skill'], threading.current_thread().name)
+        self._workers(4)
+        self.assertEqual(self.manager.skill_load_workers, 4)
+        self._scan(['second.skill', 'third.skill'])
+        self.assertTrue(self.load_threads['second.skill'].startswith('skill-load'))
 
     def test_one_worker_loads_on_the_calling_thread(self) -> None:
         self._loaders(lambda skill_id: True)
@@ -252,3 +270,95 @@ class TestParallelSkillLoad(TestCase):
         self._scan(['a.skill', 'b.skill', 'c.skill'])
         messages: List[Optional[str]] = [call.args[0] for call in self.log.info.call_args_list]
         self.assertIn("Loading 3 skills with 3 parallel workers", messages)
+
+    def test_load_threads_are_daemons(self) -> None:
+        """The interpreter does not wait for them at exit."""
+        self._workers(2)
+        daemons = {}
+
+        def load(skill_id: str) -> bool:
+            daemons[skill_id] = threading.current_thread().daemon
+            return True
+
+        self._loaders(load)
+        self._scan(['a.skill', 'b.skill'])
+        self.assertEqual(daemons, {'a.skill': True, 'b.skill': True})
+
+    def test_a_skill_uninstalled_while_queued_never_loads(self) -> None:
+        """Two workers busy, the third skill waits; the uninstall sweep runs; it must not load."""
+        self._workers(2)
+        gate = threading.Event()
+        started = threading.Barrier(3, timeout=5)
+
+        def load(skill_id: str) -> bool:
+            if skill_id in ('one.skill', 'two.skill'):
+                started.wait()
+                gate.wait(5)
+            return True
+
+        self._loaders(load)
+        result: List[List[str]] = []
+        scan = threading.Thread(target=lambda: result.append(
+            self._scan(['one.skill', 'two.skill', 'queued.skill'])))
+        scan.start()
+        started.wait()
+        # the package of queued.skill is gone; the two busy ones stay installed
+        with patch('ovos_core.skill_manager.find_skill_plugins',
+                   return_value={'one.skill': Mock(), 'two.skill': Mock()}), \
+                patch('ovos_core.skill_upgrades.declared_skill_plugins',
+                      return_value={'one.skill', 'two.skill'}):
+            self.manager._unload_undiscoverable_plugin_skills()
+        gate.set()
+        scan.join(10)
+        self.assertEqual(result[0], ['one.skill', 'two.skill'])
+        self.assertNotIn('queued.skill', self.load_threads)
+        self.assertNotIn('queued.skill', self.manager.plugin_skills)
+        self.assertEqual(self.manager._queued_plugin_skills, {})
+        # a reinstall is a fresh candidate and loads on the next pass
+        self.assertEqual(self._scan(['one.skill', 'two.skill', 'queued.skill']), ['queued.skill'])
+
+    def test_a_sweep_keeps_a_candidate_queued_after_it_looked(self) -> None:
+        """A token queued after the sweep's snapshot belongs to a reinstall."""
+        token = object()
+        real_find = Mock(return_value={})
+
+        def find():
+            # the reinstall queues the id while the sweep reads the packages
+            with self.manager._plugin_skills_lock:
+                self.manager._queued_plugin_skills['again.skill'] = token
+            return real_find()
+
+        with patch('ovos_core.skill_manager.find_skill_plugins', side_effect=find), \
+                patch('ovos_core.skill_upgrades.declared_skill_plugins', return_value=set()):
+            self.manager._unload_undiscoverable_plugin_skills()
+        self.assertIs(self.manager._queued_plugin_skills.get('again.skill'), token)
+
+
+
+class TestParallelLoadDoesNotHoldExit(TestCase):
+    """A skill whose initialize() never returns must not keep the process alive."""
+
+    def test_the_interpreter_exits_while_a_load_hangs(self) -> None:
+        import subprocess
+        import sys
+        import textwrap
+
+        script = textwrap.dedent("""
+            import threading, time
+            from types import SimpleNamespace
+            from ovos_core.skill_manager import SkillManager
+            started = threading.Event()
+            def hang(skill_id, plug, version, token):
+                started.set()
+                threading.Event().wait()   # an initialize() that never returns
+            fake = SimpleNamespace(_load_candidate_skill=hang)
+            queued = [("hung.skill", object, object()), ("other.skill", object, object())]
+            threading.Thread(target=SkillManager._load_candidates_in_parallel,
+                             args=(fake, queued, {}, 2), daemon=True).start()
+            started.wait(10)
+            print("exiting")
+        """)
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                                timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertIn("exiting", result.stdout)

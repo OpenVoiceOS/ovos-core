@@ -18,7 +18,6 @@ import os
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from threading import Thread, Event
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -133,6 +132,9 @@ class SkillManager(Thread):
         # ids whose package went undiscoverable while their load held the
         # reservation; `_load_plugin_skill` honours the verdict.
         self._plugin_skill_unload_pending = set()
+        # skill id -> token of the candidate a discovery pass queued and no
+        # worker has started yet; an uninstall sweep withdraws the token
+        self._queued_plugin_skills: Dict[str, object] = {}
         #: installed version each loaded plugin skill was built from
         self._plugin_skill_versions: Dict[str, str] = {}
         # skill_id -> (attempt_count, last_attempt_time) of loads that raised
@@ -413,67 +415,120 @@ class SkillManager(Thread):
                 continue
             candidates.append((skill_id, plug))
 
-        workers = min(self.skill_load_workers, len(candidates))
-        if workers <= 1:
-            for skill_id, plug in candidates:
-                if self._load_candidate_skill(skill_id, plug, versions.get(skill_id)):
-                    loaded.append(skill_id)
-            return loaded
-
-        LOG.info(f"Loading {len(candidates)} skills with {workers} parallel workers")
-        # each skill is reserved when a worker starts it, not when it is
-        # queued: a skill still waiting for a worker is not "loading", so a
-        # sweep that refuses it in the meantime drops it before it starts
-        with ThreadPoolExecutor(max_workers=workers,
-                                thread_name_prefix="skill-load") as pool:
-            futures = [(skill_id, pool.submit(self._load_candidate_skill, skill_id, plug,
-                                              versions.get(skill_id)))
-                       for skill_id, plug in candidates]
-            for skill_id, future in futures:
-                try:
-                    if future.result():
+        # Every candidate is queued with a token. A worker loads it only if
+        # its token is still the queued one: an uninstall sweep that runs while
+        # it waits withdraws the token (`_unload_undiscoverable_plugin_skills`),
+        # and a later pass that queues the same id again replaces it.
+        queued = [(skill_id, plug, object()) for skill_id, plug in candidates]
+        with self._plugin_skills_lock:
+            for skill_id, _, token in queued:
+                self._queued_plugin_skills[skill_id] = token
+        try:
+            workers = min(self.skill_load_workers, len(queued))
+            if workers <= 1:
+                for skill_id, plug, token in queued:
+                    if self._load_candidate_skill(skill_id, plug, versions.get(skill_id), token):
                         loaded.append(skill_id)
+                return loaded
+            LOG.info(f"Loading {len(queued)} skills with {workers} parallel workers")
+            results = self._load_candidates_in_parallel(queued, versions, workers)
+            return [skill_id for skill_id, _, _ in queued if results.get(skill_id)]
+        finally:
+            # candidates the pass did not start (the manager stopped) leave the queue
+            with self._plugin_skills_lock:
+                for skill_id, _, token in queued:
+                    if self._queued_plugin_skills.get(skill_id) is token:
+                        del self._queued_plugin_skills[skill_id]
+
+    def _load_candidates_in_parallel(self, queued: List[Tuple[str, type, object]],
+                                     versions: Dict[str, str], workers: int) -> Dict[str, bool]:
+        """Load queued candidates on `workers` daemon threads; returns id -> loaded.
+
+        Daemon threads, not a ``ThreadPoolExecutor``: the interpreter joins an
+        executor's threads at exit, so a skill whose ``initialize()`` never
+        returns would keep the process from exiting. The pass itself still
+        waits for every load it started, as the sequential pass does.
+
+        Args:
+            queued (list): ``(skill_id, skill class, token)`` in discovery order.
+            versions (dict): Installed versions read by the pass.
+            workers (int): Number of threads, at least 2.
+
+        Returns:
+            Dict[str, bool]: Whether each started candidate loaded.
+        """
+        pending = list(queued)
+        results: Dict[str, bool] = {}
+        lock = threading.Lock()
+
+        def work() -> None:
+            while True:
+                with lock:
+                    if not pending:
+                        return
+                    skill_id, plug, token = pending.pop(0)
+                try:
+                    ok = self._load_candidate_skill(skill_id, plug, versions.get(skill_id), token)
                 except Exception:
                     LOG.exception(f"Parallel load of skill {skill_id} failed")
-        return loaded
+                    ok = False
+                with lock:
+                    results[skill_id] = ok
+
+        threads = [Thread(target=work, name=f"skill-load_{index}", daemon=True)
+                   for index in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return results
 
     @property
     def skill_load_workers(self) -> int:
         """How many skills a discovery pass loads at once.
 
-        Read from ``skills.parallel_load_workers`` in ``mycroft.conf`` on each
-        pass. ``1`` (the default), ``0``, a negative number or a value that is
-        not a whole number loads one skill after another.
+        Read from ``skills.parallel_load_workers`` of the current configuration
+        on each pass, so a reloaded ``mycroft.conf`` applies to the next pass.
+        ``1`` (the default), ``0``, a negative number, a fraction such as
+        ``2.5`` or a value that is not a number loads one skill after another.
 
         Returns:
             int: The number of worker threads, at least 1.
         """
-        value = self.config.get("skills", {}).get("parallel_load_workers", 1)
+        value = Configuration().get("skills", {}).get("parallel_load_workers", 1)
         if isinstance(value, bool):
             return 1
         try:
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError(value)
             return max(1, int(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             LOG.warning(f"skills.parallel_load_workers must be a whole number, "
                         f"not {value!r}; loading skills one at a time")
             return 1
 
     def _load_candidate_skill(self, skill_id: str, skill_plugin: type,
-                              version: Optional[str]) -> bool:
-        """Reserve and load one skill a discovery pass selected.
+                              version: Optional[str], token: object) -> bool:
+        """Reserve and load one skill a discovery pass queued.
 
         Args:
             skill_id (str): ID of the skill.
             skill_plugin (type): The skill class discovery returned.
             version (str): The installed version read by the pass, or None.
+            token (object): The token the pass queued the skill with.
 
         Returns:
             bool: True if this call loaded the skill.
         """
-        if self._stop_event.is_set():
-            return False
-        if not self._reserve_plugin_skill_load(skill_id):
-            return False
+        with self._plugin_skills_lock:
+            # withdrawn by an uninstall sweep, or queued again by a later pass
+            if self._queued_plugin_skills.get(skill_id) is not token:
+                return False
+            del self._queued_plugin_skills[skill_id]
+            if self._stop_event.is_set():
+                return False
+            if not self._reserve_plugin_skill_load(skill_id):
+                return False
         return self._load_plugin_skill(skill_id, skill_plugin, reserved=True,
                                        version=version,
                                        version_read=True) is not None
@@ -816,6 +871,7 @@ class SkillManager(Thread):
         with self._plugin_skills_lock:
             judged = {skill_id: self._plugin_skill_serials.get(skill_id)
                       for skill_id in set(self.plugin_skills) | self._loading_plugin_skills}
+            queued = dict(self._queued_plugin_skills)
         try:
             discoverable = set(find_skill_plugins())
         except Exception:
@@ -853,6 +909,13 @@ class SkillManager(Thread):
             self._plugin_skill_unload_pending.update(
                 skill_id for skill_id in gone
                 if skill_id in self._loading_plugin_skills)
+            # a candidate still waiting for a worker is withdrawn, so it never
+            # loads the class its pass captured; a token queued after the
+            # snapshot belongs to a reinstall and stays
+            for skill_id, token in queued.items():
+                if (skill_id not in installed
+                        and self._queued_plugin_skills.get(skill_id) is token):
+                    del self._queued_plugin_skills[skill_id]
         for skill_id, skill_loader in detached:
             LOG.info('Unloading plugin skill: ' + skill_id)
             self._shutdown_skill_loader(skill_loader)
