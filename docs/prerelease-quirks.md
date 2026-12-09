@@ -35,6 +35,7 @@ A listener that waits for `mycroft.stop` or `<skill_id>.stop` still gets them. `
 - A skill installed over the bus loads when the installer sends `ovos.skills.install.complete`. It does not wait for the 30 s scan. `skillmanager.rescan` runs the same pass on request.
 - A skill uninstalled over the bus unloads when the installer sends `ovos.skills.uninstall.complete`. A restart is not necessary.
 - Each `.failed` reply of the installer has a `detail` field with the last 2000 characters of the pip output. The `error` field does not change.
+- `skills.parallel_load_workers` (default 1) loads that many skills at once. With a value above 1, two skills can run `__init__` and `initialize()` at the same time, and their log lines interleave. See [skill-manager.md](skill-manager.md#parallel-loading).
 - A plugin skill that fails to load is tried again after 30 s. The wait doubles after each failure, to a maximum of 15 minutes. A successful load resets it.
 
 ## Metrics and telemetry
