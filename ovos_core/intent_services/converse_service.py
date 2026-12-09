@@ -9,7 +9,7 @@ from ovos_bus_client.session import SessionManager, Session
 from ovos_config.config import Configuration
 from ovos_utils import flatten_list
 from ovos_utils.fakebus import FakeBus
-from ovos_spec_tools import SpecMessage, standardize_lang
+from ovos_spec_tools import SpecMessage, is_valid_type, standardize_lang
 from ovos_utils.log import LOG
 
 from ovos_plugin_manager.templates.pipeline import PipelinePlugin, IntentHandlerMatch
@@ -25,6 +25,20 @@ from ovos_core.intent_services.working_session import round_session
 #: seconds core waits for a skill's ``skill.converse.response`` before it
 #: reports the dispatch as timed out (``mycroft.skill.handler.error``)
 CONVERSE_HANDLER_TIMEOUT = 5 * 60
+
+
+def is_handler_id(skill_id) -> bool:
+    """Whether ``skill_id`` can name a handler in a topic: a string that holds no ``:``
+    (OVOS-CONVERSE-1 §2.1) and is a valid OVOS-MSG-1 §2.1 ``type``."""
+    return isinstance(skill_id, str) and ":" not in skill_id and is_valid_type(skill_id)
+
+
+def valid_handler_ids(skill_ids: List[str]) -> List[str]:
+    """``skill_ids`` without the ids that fail ``is_handler_id``; each dropped id gets one WARNING."""
+    valid = [skill_id for skill_id in skill_ids if is_handler_id(skill_id)]
+    for skill_id in dict.fromkeys(s for s in skill_ids if not is_handler_id(s)):
+        LOG.warning(f"skipping handler id {skill_id!r}: it cannot form a bus topic (OVOS-MSG-1 §2.1)")
+    return valid
 
 
 class ConverseService(PipelinePlugin):
@@ -53,6 +67,12 @@ class ConverseService(PipelinePlugin):
 
         lifecycle = HandlerLifecycle(self.bus, message, skill_id=skill_id,
                                      handler_name=f"{skill_id}.converse")
+        if not is_handler_id(skill_id):
+            LOG.warning(f"not dispatching converse to handler id {skill_id!r}: "
+                        f"it cannot form a bus topic (OVOS-MSG-1 §2.1)")
+            lifecycle.start()
+            lifecycle.error(ValueError(f"invalid handler id {skill_id!r}"))
+            return
 
         resolved = Event()
         resolve_lock = Lock()
@@ -249,8 +269,9 @@ class ConverseService(PipelinePlugin):
 
         # note: this is sorted by priority already
         holder = session.response_holder()
-        active_skills = [skill_id for skill_id in self.get_active_skills(message, session=session)
-                         if skill_id != holder]
+        active_skills = valid_handler_ids(
+            [skill_id for skill_id in self.get_active_skills(message, session=session)
+             if skill_id != holder])
         if not active_skills:
             return []
 
@@ -411,6 +432,10 @@ class ConverseService(PipelinePlugin):
         # skill messages should have skill_id in context, so let's make sure
         # this doesnt happen accidentally at very least
         skill_id = message.data['skill_id']
+        if not is_handler_id(skill_id):
+            LOG.warning(f"refusing to activate handler id {skill_id!r}: "
+                        f"it cannot form a bus topic (OVOS-MSG-1 §2.1)")
+            return
         source_skill = message.context.get("skill_id")
         # sync only when the request changed the session
         sess = self.activate_skill(skill_id, source_skill, message)

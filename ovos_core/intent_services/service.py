@@ -30,7 +30,7 @@ from ovos_bus_client.session import (SessionManager, Session, MalformedSession,
 from ovos_bus_client.util import get_message_lang
 from ovos_config.config import Configuration
 from ovos_config.locale import get_valid_languages
-from ovos_spec_tools import (closest_lang, drop_unregistered_typed_slots,
+from ovos_spec_tools import (closest_lang, is_valid_type, drop_unregistered_typed_slots,
                              standardize_lang, validate_typed_slots,
                              MalformedTypedSlots, SpecMessage)
 from ovos_spec_tools.context import resolve_key
@@ -844,11 +844,16 @@ class IntentService:
         message.context["utterance_id"] = uid
         return uid
 
-    def _match_rejected(self, match, sess, lang: str) -> Optional[str]:
+    def _match_rejected(self, match, sess, lang: str, pipeline: Optional[str] = None) -> Optional[str]:
         """Return why a plugin's match is refused, or None to accept it."""
         if not match.match_type:
             LOG.warning(f"{type(match).__name__} has an empty match_type; skipping")
             return "empty match_type"
+        # PIPELINE-1 §4: a malformed Match counts as a decline; the topic must pass MSG-1 §2.1
+        if not is_valid_type(match.match_type):
+            LOG.warning(f"pipeline '{pipeline}' returned a match with invalid match_type "
+                        f"{match.match_type!r}; discarding it (OVOS-MSG-1 §2.1)")
+            return "invalid match_type"
         if match.skill_id and match.skill_id in (sess.blacklisted_skills or []):
             return f"skill blacklisted by session '{sess.session_id}'"
         is_intent = isinstance(match, IntentHandlerMatch)
@@ -971,7 +976,7 @@ class IntentService:
                         match = None
                     if match:
                         LOG.info(f"{pipeline} match ({intent_lang}): {match}")
-                        reason = self._match_rejected(match, sess, intent_lang)
+                        reason = self._match_rejected(match, sess, intent_lang, pipeline)
                         if reason:
                             LOG.debug(f"ignoring match '{match.match_type}': {reason}")
                             continue
