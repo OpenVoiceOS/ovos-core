@@ -739,7 +739,8 @@ class IntentService:
                                                         match.match_type,
                                                         lang,
                                                         match.match_data,
-                                                        sess.pipeline))
+                                                        sess.pipeline,
+                                                        sess.is_default))
 
         if reply is not None:
             reply.data["utterance"] = match.utterance
@@ -787,13 +788,17 @@ class IntentService:
                                                         "complete_intent_failure",
                                                         lang,
                                                         match.match_data,
-                                                        sess.pipeline))
+                                                        sess.pipeline,
+                                                        sess.is_default))
 
     @staticmethod
-    def _upload_match_data(utterance: str, intent: str, lang: str, match_data: dict, pipeline: List[str]):
+    def _upload_match_data(utterance: str, intent: str, lang: str, match_data: dict, pipeline: List[str],
+                           session_default: bool):
         """Upload match data to the servers in ``open_data.intent_urls``, if configured.
 
         https://github.com/OpenVoiceOS/ovos-opendata-server
+
+        ``session_default`` says if the match ran in the ``default`` session. No session id is uploaded.
         """
         config = Configuration().get("open_data", {})
         endpoints: List[str] = config.get("intent_urls", [])  # eg. "http://localhost:8000/intents"
@@ -809,7 +814,8 @@ class IntentService:
             "lang": lang,
             "match_data": json.dumps(match_data, ensure_ascii=False),
             "pipeline": "|".join(pipeline),
-            "core_version": OVOS_VERSION_STR
+            "core_version": OVOS_VERSION_STR,
+            "session_default": session_default
         }
         for url in endpoints:
             try:

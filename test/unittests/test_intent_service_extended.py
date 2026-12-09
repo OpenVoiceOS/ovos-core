@@ -2338,7 +2338,7 @@ class TestBlacklistedPipelines(unittest.TestCase):
 class TestUploadMatchData(unittest.TestCase):
     """The intent-metrics payload carries the session pipeline and core version."""
 
-    def _post_payload(self, pipeline):
+    def _post_payload(self, pipeline, session_default=False):
         captured = {}
 
         def _fake_post(url, data=None, headers=None, timeout=None):
@@ -2352,27 +2352,32 @@ class TestUploadMatchData(unittest.TestCase):
                       side_effect=_fake_post):
             IntentService._upload_match_data(
                 "turn on the lights", "test:intent", "en-US",
-                {"skill_id": "test.skill"}, pipeline)
+                {"skill_id": "test.skill"}, pipeline, session_default)
         return captured
 
     def test_pipeline_joined_into_payload(self):
-        captured = self._post_payload(["adapt_high", "padatious_high"])
+        captured = self._post_payload(["adapt_high", "padatious_high"], False)
         self.assertEqual(captured["pipeline"], "adapt_high|padatious_high")
 
     def test_core_version_in_payload(self):
         from ovos_core.version import OVOS_VERSION_STR
-        captured = self._post_payload(["adapt_high"])
+        captured = self._post_payload(["adapt_high"], False)
         self.assertEqual(captured["core_version"], OVOS_VERSION_STR)
 
+    def test_default_session_reported_true(self):
+        captured = self._post_payload(["adapt_high"], True)
+        self.assertIs(captured["session_default"], True)
 
-    def test_top_level_open_data_gates_upload_on_match(self):
-        """The gate reads the top-level ``open_data`` block, the one the
-        uploader and the shipped mycroft.conf use."""
+    def test_non_default_session_reported_false(self):
+        captured = self._post_payload(["adapt_high"], False)
+        self.assertIs(captured["session_default"], False)
+
+    def _upload_on_match(self, session_id):
         url = "http://localhost:1/intents"
         cfg = {"open_data": {"intent_urls": [url]}}
         svc = _make_service()  # svc.config has no open_data
         svc.intent_dispatcher = MagicMock()
-        sess = Session("s")
+        sess = Session(session_id)
         match = _make_match(utterance="hello")
         msg = Message("recognizer_loop:utterance",
                       data={"utterances": ["hello"]},
@@ -2395,7 +2400,19 @@ class TestUploadMatchData(unittest.TestCase):
                       return_value=MagicMock(status_code=200)) as post:
             svc.handle_utterance(msg)
         post.assert_called_once()
-        self.assertEqual(post.call_args.args[0], url)
+        return post.call_args
+
+    def test_top_level_open_data_gates_upload_on_match(self):
+        """The gate reads the top-level ``open_data`` block, the one the
+        uploader and the shipped mycroft.conf use."""
+        call = self._upload_on_match("s")
+        self.assertEqual(call.args[0], "http://localhost:1/intents")
+
+    def test_a_match_reports_its_session_kind(self):
+        self.assertIs(
+            self._upload_on_match("default").kwargs["data"]["session_default"], True)
+        self.assertIs(
+            self._upload_on_match("s").kwargs["data"]["session_default"], False)
 
 
 if __name__ == "__main__":
