@@ -279,13 +279,18 @@ class TestParallelSkillLoad(TestCase):
         skills = dict(Configuration().get('skills', {}))
         default_skills = Configuration.default.get('skills', {})
         had_default = 'parallel_load_workers' in default_skills
+        earlier_patch = dict(getattr(Configuration, '_Configuration__patch', None) or {})
 
         def undo():
             # ovos-config merges the layers into its default layer in place,
-            # so the patched key outlives the patch; take it out again
+            # so the patched key outlives the patch; take it out first, then
+            # clear the patch (public API since 2.1.4a5; it also drops the
+            # merged-config memo of the versions that keep one)
             if not had_default:
                 default_skills.pop('parallel_load_workers', None)
-            Configuration._invalidate_cache()
+            Configuration.patch_clear(Message('configuration.patch.clear'))
+            if earlier_patch:
+                Configuration.patch(Message('configuration.patch', {'config': earlier_patch}))
 
         self.addCleanup(undo)
         self._loaders(lambda skill_id: True)
