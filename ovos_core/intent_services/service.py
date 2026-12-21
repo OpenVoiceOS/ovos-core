@@ -297,7 +297,11 @@ class IntentService:
     @staticmethod
     def disambiguate_lang(message: Message) -> str:
         """Pick the query language, in order: ``stt_lang``, ``request_lang``,
-        ``detected_lang`` (each only if enabled), else the message or config lang."""
+        ``detected_lang`` (each only if enabled), else the message or config lang.
+
+        "Enabled" means within ``closest_lang`` distance of an enabled language.
+        The candidate's own tag is returned, not the enabled language it matched
+        (``en-AU`` stays ``en-AU`` when ``en-US`` is enabled)."""
         default_lang = get_message_lang(message)
         valid_langs = message.context.get("valid_langs") or get_valid_languages()
         valid_langs = [standardize_lang(lang) for lang in valid_langs]
