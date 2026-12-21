@@ -23,9 +23,10 @@ class TestConverseMatchTimeout(unittest.TestCase):
         svc.config = config
         return svc
 
-    def test_the_default_bound_is_uniform(self):
+    def test_an_unrelated_pipeline_keeps_the_default_bound(self):
+        """Positive control: the bound of an unrelated pipeline stays the
+        default, so a converse-only fix changes nothing else."""
         svc = self._service({})
-        self.assertEqual(svc._match_timeout(CONVERSE), DEFAULT_MATCH_TIMEOUT)
         self.assertEqual(svc._match_timeout("other-plugin"), DEFAULT_MATCH_TIMEOUT)
 
     @pytest.mark.xfail(strict=True, reason="ovos-core #1027: converse has the "
