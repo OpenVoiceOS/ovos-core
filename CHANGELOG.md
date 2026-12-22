@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.7.27a7](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a7) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a6...3.7.27a7)
+
+**Merged pull requests:**
+
+- chore: drop the unused rapidfuzz and python-dateutil requirements [\#1135](https://github.com/OpenVoiceOS/ovos-core/pull/1135) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.27a6](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a6) (2026-12-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a5...3.7.27a6)
