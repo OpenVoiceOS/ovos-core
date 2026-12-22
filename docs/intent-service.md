@@ -39,6 +39,8 @@ Language is chosen by priority from message context keys:
 
 The chosen language is validated against `valid_langs` from config with `ovos_spec_tools.closest_lang`, with a distance bound of 10. The bound includes 10, so a member language matches its macrolanguage (`arz` matches `ar`). Invalid tags fall through to the next candidate.
 
+The check only decides whether a candidate is accepted. The result is the candidate's own tag, not the enabled language it matched. With `en-US` enabled, `stt_lang: en-AU` resolves to `en-AU`, and `arz` stays `arz`. This keeps the dialect for dialogs and voices. The Adapt, Padatious and M2V pipeline plugins map the tag to the nearest registered language with `closest_lang`. The skill resource loader of `ovos-workshop` selects locale directories with `lang_matches` and `lang_distance`. Other consumers can handle the tag differently.
+
 ## Multilingual Matching
 
 When `intents.multilingual_matching` is `true` in config, if the primary language produces no match, all other configured languages are tried in order.
