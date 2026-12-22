@@ -1,8 +1,8 @@
 # Changelog
 
-## [3.7.27a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a4) (2026-12-22)
+## [3.7.27a5](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a5) (2026-12-22)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a2...3.7.27a4)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a2...3.7.27a5)
 
 **Merged pull requests:**
 
