@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.7.27a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a4) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a2...3.7.27a4)
+
+**Merged pull requests:**
+
+- test: strict xfail for the uniform converse match bound \(\#1027\) [\#1131](https://github.com/OpenVoiceOS/ovos-core/pull/1131) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- test: strict xfail for everyday phrases in global\_stop.voc \(\#1092\) [\#1130](https://github.com/OpenVoiceOS/ovos-core/pull/1130) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- docs: state the disambiguate\_lang rule \(candidate tag kept\) [\#1129](https://github.com/OpenVoiceOS/ovos-core/pull/1129) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.27a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a2) (2026-12-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a1...3.7.27a2)
