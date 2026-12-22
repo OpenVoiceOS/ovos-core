@@ -1,13 +1,32 @@
 # Changelog
 
+## [3.7.27a6](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a6) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a5...3.7.27a6)
+
+**Merged pull requests:**
+
+- chore: drop the number and date parsers from the plugins extra [\#1128](https://github.com/OpenVoiceOS/ovos-core/pull/1128) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.27a5](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a5) (2026-12-22)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a2...3.7.27a5)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a4...3.7.27a5)
+
+## [3.7.27a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a4) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a3...3.7.27a4)
 
 **Merged pull requests:**
 
 - test: strict xfail for the uniform converse match bound \(\#1027\) [\#1131](https://github.com/OpenVoiceOS/ovos-core/pull/1131) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - test: strict xfail for everyday phrases in global\_stop.voc \(\#1092\) [\#1130](https://github.com/OpenVoiceOS/ovos-core/pull/1130) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [3.7.27a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a3) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a2...3.7.27a3)
+
+**Merged pull requests:**
+
 - docs: state the disambiguate\_lang rule \(candidate tag kept\) [\#1129](https://github.com/OpenVoiceOS/ovos-core/pull/1129) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.27a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a2) (2026-12-22)
@@ -361,15 +380,10 @@
 **Merged pull requests:**
 
 - test: drop the wuu case, linguatag no longer puts wuu near zh [\#1033](https://github.com/OpenVoiceOS/ovos-core/pull/1033) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- perf: start loading skills as soon as the intent service is ready [\#1026](https://github.com/OpenVoiceOS/ovos-core/pull/1026) ([goldyfruit](https://github.com/goldyfruit))
 
 ## [3.7.5a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a1) (2026-10-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.4a1...3.7.5a1)
-
-**Merged pull requests:**
-
-- fix\(deps\): accept ovos-plugin-manager 3 [\#1029](https://github.com/OpenVoiceOS/ovos-core/pull/1029) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.4a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.4a1) (2026-10-08)
 
