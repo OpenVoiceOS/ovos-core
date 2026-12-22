@@ -8,12 +8,11 @@ dynamic = ["version"]
 description = "The spiritual successor to Mycroft AI, OVOS is flexible voice assistant software that can be run almost anywhere!"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 dependencies = [
     "requests>=2.26, <3.0",
     "packaging>=20.0",
-    "python-dateutil>=2.6, <3.0",
     "combo-lock>=0.2.2, <0.4",
     "ovos-utils>=0.15.7a3",
     # OVOS-SESSION-2 §5.1 arrival merge (SessionManager.fold_inbound) plus the
@@ -22,7 +21,6 @@ dependencies = [
     "ovos-plugin-manager>=2.12.0a1",
     "ovos-config>=2.1.4a5",
     "ovos-workshop>=9.6.9a1",
-    "rapidfuzz>=3.6,<4.0",
     "ovos-spec-tools[langcodes]>=1.19.1a1",
 ]
 
