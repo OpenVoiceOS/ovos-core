@@ -365,17 +365,9 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.3a1...3.7.4a1)
 
-**Merged pull requests:**
-
-- fix: remove duplicate eu locale directory, fall back to eu-ES [\#1023](https://github.com/OpenVoiceOS/ovos-core/pull/1023) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.7.3a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.3a1) (2026-10-08)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.2a2...3.7.3a1)
-
-**Merged pull requests:**
-
-- fix: raise padacioso floor to 2.4.2a1 [\#1022](https://github.com/OpenVoiceOS/ovos-core/pull/1022) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.2a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.2a2) (2026-10-01)
 
