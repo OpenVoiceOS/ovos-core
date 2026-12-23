@@ -541,6 +541,33 @@ class TestContextHandlers(unittest.TestCase):
         self.assertEqual(entry.get("value"), "myword")
         self.assertIn("expires_at", entry)
 
+    def _add_context(self, entries, word):
+        sess = Session("s")
+        sess.intent_context = entries
+        msg = Message("add_context",
+                      data={"context": "quiz_questionLayer", "word": word,
+                            "key": "question"},
+                      context={"session": sess.serialize(),
+                               "skill_id": "quiz.test"})
+        with patch("ovos_core.intent_services.service.SessionManager.get",
+                   return_value=sess):
+            IntentService.handle_add_context(msg)
+        return sess.intent_context
+
+    def test_add_context_keeps_an_entry_without_decay(self):
+        """CONTEXT-1 §5.3: no decay default on an entry the writer left without."""
+        ctx = self._add_context({"quiz.test:question": {"value": "on"}}, "on")
+        self.assertEqual(ctx["quiz.test:question"], {"value": "on"})
+
+    def test_add_context_without_a_word_keeps_an_entry_without_decay(self):
+        ctx = self._add_context({"quiz.test:question": {"value": None}}, "")
+        self.assertNotIn("expires_at", ctx["quiz.test:question"])
+
+    def test_add_context_with_another_word_writes_the_entry(self):
+        ctx = self._add_context({"quiz.test:question": {"value": "old"}}, "new")
+        self.assertEqual(ctx["quiz.test:question"]["value"], "new")
+        self.assertIn("expires_at", ctx["quiz.test:question"])
+
     def test_handle_remove_context_removes_entity(self):
         """handle_remove_context removes the specified context."""
         sess = Session("s")
