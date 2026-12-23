@@ -389,16 +389,14 @@ class ConverseService(PipelinePlugin):
 
         return None
 
-    @staticmethod
-    def handle_get_response_enable(message: Message):
+    def handle_get_response_enable(self, message: Message):
         skill_id = message.data["skill_id"]
         session = round_session(message)
         session.enable_response_mode(skill_id)
         if session.session_id == "default":
             SessionManager.sync(message)
 
-    @staticmethod
-    def handle_get_response_disable(message: Message):
+    def handle_get_response_disable(self, message: Message):
         skill_id = message.data["skill_id"]
         session = round_session(message)
         session.disable_response_mode(skill_id)

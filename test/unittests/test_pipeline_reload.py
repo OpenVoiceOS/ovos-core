@@ -132,6 +132,7 @@ def test_three_reloads_leave_no_listener(plugin):
     before = listeners()
     for _ in range(3):
         bus.emit(Message(RELOAD))
+    # fewer than before: the old instance removed a handler of the new one
     assert 0 <= listeners() - before <= 3 * KNOWN_LEFTOVERS.get(plugin, 0)
     service.shutdown()
 

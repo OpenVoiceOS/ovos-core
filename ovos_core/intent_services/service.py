@@ -19,6 +19,7 @@ import re
 import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from functools import wraps
 from threading import Condition, Event, Lock, get_ident
 from uuid import uuid4
 from collections import defaultdict
@@ -188,6 +189,15 @@ def on_error(e='Unknown'):
 
 def on_stopping():
     LOG.info('IntentService is shutting down...')
+
+
+def _after_reload(handler: Callable) -> Callable:
+    """Make an utterance handler wait until no pipeline reload runs."""
+    @wraps(handler)
+    def wrapper(self, message: Message):
+        with self._utterance_round():
+            return handler(self, message)
+    return wrapper
 
 
 class IntentService:
@@ -1098,15 +1108,11 @@ class IntentService:
             if future is not None and future.done():
                 self._match_inflight.pop(key, None)
 
+    @_after_reload
     @UTTERANCE_DISPATCH.timed
     def handle_utterance(self, message: Message):
-        """Handle a user utterance, after a pipeline reload that runs now."""
-        with self._utterance_round():
-            self._run_utterance(message)
-
-    def _run_utterance(self, message: Message):
-        """Transform the utterance, resolve the language, then try each pipeline
-        matcher in order until one matches. With no match, emit
+        """Handle a user utterance: transform it, resolve the language, then try each
+        pipeline matcher in order until one matches. With no match, emit
         ``send_complete_intent_failure``."""
         with UTTERANCE_PREPROCESS.measure():
             # §9.1.1: stamp once, before anything derives from this Message and
