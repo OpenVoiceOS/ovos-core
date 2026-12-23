@@ -85,13 +85,16 @@ class TestStopServiceRealLocale(unittest.TestCase):
         self.assertEqual(svc.get_active_skills(message), ["music.test"])
         for utterance in ("is er genoeg melk", "bomen kappen", "bomen kappen nu",
                           "moet het nu ophouden", "laat alles afbreken",
-                          "moet alles stoppen", "moet ik alles beëindigen",
+                          "moet ik alles beëindigen",
                           "kan ik alles annuleren", "kan ik alle taken annuleren",
                           "hij wil niet meer praten"):
             with self.subTest(utterance):
                 self.assertFalse(svc._locale.voc_match(utterance, "global_stop", "nl-BE", exact=False))
                 self.assertIsNone(svc.match_high([utterance], "nl-BE", message))
                 self.assertIsNone(svc.match_medium([utterance], "nl-BE", message))
+        # "stoppen" is a line of stop.voc: it stops the active skill, not everything
+        match = svc.match_medium(["moet alles stoppen"], "nl-BE", message)
+        self.assertEqual(match.match_type, "music.test:stop")
         match = svc.match_medium(["stop alles"], "nl-BE", message)
         self.assertEqual(match.match_type, f"{svc.pipeline_id}:global_stop")
 
