@@ -16,7 +16,15 @@
     "Beëindig de huidige taak",
     "Stop de huidige actie",
     "Stop a.u.b.",
-    "Annuleer de huidige taak"
+    "Annuleer de huidige taak",
+    "stop dit",
+    "Stop waar je mee bezig bent",
+    "Hou daar alsjeblieft mee op",
+    "(kun|kan) je nu stoppen",
+    "Beëindig de huidige actie",
+    "Maak er een einde aan",
+    "Ga niet verder",
+    "Beëindig the current action"
   ],
   "global_stop.intent": [
     "stop alles",
@@ -49,6 +57,21 @@
     "hou op met praten",
     "hou op",
     "genoeg",
-    "nu ophouden"
+    "nu ophouden",
+    "annuleer alles",
+    "stop met alles",
+    "alles stopzetten",
+    "Stop nu met alles",
+    "Beëindig alle acties",
+    "Annuleer alle taken",
+    "Rond alle activiteiten af",
+    "Stop onmiddellijk alle acties",
+    "Stop alle lopende processen",
+    "Stop met alle acties",
+    "Beëindig alle lopende acties",
+    "Annuleer alle lopende acties",
+    "Voltooi alle openstaande taken",
+    "Stop alle lopende acties",
+    "Stop alle activiteiten"
   ]
 }
