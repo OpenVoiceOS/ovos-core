@@ -21,7 +21,8 @@ the completion hint. The §9.5 end-marker belongs to the orchestrator, which
 ``on_terminal`` calls after each terminal.
 """
 import threading
-from typing import Callable, Dict, List, Optional, Union
+import time
+from typing import Callable, Dict, Iterable, List, Optional, Set, Union
 
 from ovos_bus_client.client import MessageBusClient
 from ovos_bus_client.message import Message
@@ -130,6 +131,17 @@ class IntentDispatcher:
         # §7: the dispatch itself
         with HANDLER_DISPATCH_EMIT.measure():
             self.bus.emit(dispatch_msg)
+
+    def wait_for_handlers(self, skill_ids: Iterable[str], deadline: float) -> Set[str]:
+        """Wait until no dispatch to ``skill_ids`` is in flight, or until ``deadline``
+        (``time.monotonic``). Return the ids that still run."""
+        while True:
+            with self._lock:
+                running = {entry.skill_id for stack in self._in_flight.values() for entry in stack
+                           if not entry.resolved and entry.skill_id in skill_ids}
+            if not running or time.monotonic() >= deadline:
+                return running
+            time.sleep(0.05)
 
     def _sync_handler_session(self, done_msg: Message, dispatch_msg: Message):
         """Run the orchestrator's §2.6 completion sync before the §8 terminal.

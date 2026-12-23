@@ -17,11 +17,13 @@ import copy
 import json
 import re
 import time
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
-from threading import Lock
+from functools import wraps
+from threading import Condition, Event, Lock, Thread, Timer, get_ident
 from uuid import uuid4
-from collections import defaultdict
-from typing import Optional, Tuple, Callable, List
+from collections import defaultdict, deque
+from typing import Dict, Iterator, Optional, Sequence, Tuple, Callable, List
 
 import requests
 from ovos_bus_client.message import Message
@@ -65,12 +67,14 @@ from ovos_core.transformers import (IntentTransformersService,
                                     UtteranceTransformersService)
 from ovos_core.intent_services.dispatcher import IntentDispatcher, DEFAULT_HANDLER_TIMEOUT
 from ovos_core.intent_services.manifest import IntentManifest
+from ovos_core.intent_services.registrations import Listeners, RegistrationLog
 from ovos_core.intent_services.working_session import (
-    close_round, open_round, pruned_entries, record_pruned, round_session,
+    close_round, open_round, pruned_entries, raw_session_id, record_pruned, round_session,
 )
 from ovos_core.version import OVOS_VERSION_STR, VERSION_MAJOR
 from ovos_plugin_manager.pipeline import OVOSPipelineFactory
-from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch, ConfidenceMatcherPipeline
+from ovos_plugin_manager.templates.pipeline import (IntentHandlerMatch, ConfidenceMatcherPipeline,
+                                                    PipelinePlugin)
 
 from ovos_spec_tools.context import (
     gate_satisfied,
@@ -113,6 +117,22 @@ DEFAULT_MATCH_TIMEOUT = 10
 # Worker budget per plugin id. One pool per plugin, so a hung plugin only fills
 # its own pool. Overrides: ``intents.<pipe_id>.match_workers``, then ``intents.match_workers``
 DEFAULT_MATCH_WORKERS = 4
+
+# Time limits of a pipeline reload in seconds, each one a key of ``intents``
+RELOAD_LIMITS = {
+    # for the utterance in progress, and the answer of a pipeline plugin, to end
+    "reload_drain_timeout": 30,
+    # for one plugin to take one restored registration
+    "reload_replay_timeout": 1,
+    # for one plugin to train the restored intents
+    "reload_train_timeout": 120,
+    # for the whole reload, before the utterances that wait go on without its end
+    "reload_intake_timeout": 180,
+}
+
+# Utterances kept until a reload ends, key ``intents.reload_max_waiting``. They run
+# one after the other, so the last of a long list gets a very late answer.
+RELOAD_MAX_WAITING = 32
 
 # PIPELINE-1 §5.5 / SESSION-1 §3: a plugin's ``updated_session`` cannot change these
 _DEPLOYMENT_OWNED_SESSION_FIELDS = (
@@ -175,6 +195,14 @@ def on_stopping():
     LOG.info('IntentService is shutting down...')
 
 
+def _after_reload(handler: Callable) -> Callable:
+    """Keep the utterance for later while a pipeline reload runs."""
+    @wraps(handler)
+    def wrapper(self, message: Message):
+        self._run_or_keep(handler, message)
+    return wrapper
+
+
 class IntentService:
     """OVOS intent service: runs each utterance through the configured pipeline."""
 
@@ -183,6 +211,13 @@ class IntentService:
     _match_inflight: Optional[dict] = None
     _match_abandoned: Optional[dict] = None
     _match_lock: Optional[Lock] = None
+    _intake: Condition = Condition()
+    _pause: Optional[object] = None
+    _rounds: tuple = ()
+    _waiting: Sequence[tuple] = ()
+    _waiting_runs: bool = False
+    _waiting_now: Optional[tuple] = None
+    _config_is_ours: bool = False
 
     def __init__(self, bus, config=None, preload_pipelines=True,
                  alive_hook=on_alive, started_hook=on_started,
@@ -197,6 +232,8 @@ class IntentService:
         self.status: ProcessStatus = ProcessStatus('intents', bus=self.bus, callback_map=callbacks)
         self.status.set_started()
         self.config: dict = config or Configuration().get("intents", {})
+        # a caller that passes a config owns it, so a reload does not replace it
+        self._config_is_ours = not config
 
         # load and cache the plugins right away so they receive all bus messages
         self.pipeline_plugins: dict = {}
@@ -223,6 +260,23 @@ class IntentService:
         # INTENT-4 §10 manifest
         self.intent_manifest: IntentManifest = IntentManifest(bus)
 
+        # restored into the plugins that a reload replaces
+        self.registrations: RegistrationLog = RegistrationLog(bus)
+        self._reload_lock = Lock()
+        self._reload_running = False
+        self._reload_again = False
+        # guards the fields below: a reload pauses the intake of utterances
+        self._intake = Condition()
+        # identifies the pause of the running reload
+        self._pause = None
+        # threads that run an utterance now
+        self._rounds = ()
+        # (session id, handler, message) of each utterance kept during the pause,
+        # whether a thread runs them, and the one that it runs now
+        self._waiting = deque()
+        self._waiting_runs = False
+        self._waiting_now = None
+
         # SkillManager may have connected this bus already; connecting twice
         # would register the SessionManager handlers twice
         if SessionManager.bus is not self.bus:
@@ -248,8 +302,143 @@ class IntentService:
             self.bus.emit(Message('intent.service.pipelines.reload'))
 
     def handle_reload_pipelines(self, message: Message) -> None:
-        pipeline_plugins = OVOSPipelineFactory.get_installed_pipeline_ids()
-        LOG.debug(f"Installed pipeline plugins: {pipeline_plugins}")
+        """Load every installed pipeline plugin again and restore what skills registered.
+
+        Runs at startup too. A request that arrives during a reload makes one
+        more reload run after it.
+        """
+        with self._reload_lock:
+            self._reload_again = True
+            if self._reload_running:
+                LOG.info("a pipeline reload is running, the next one starts after it")
+                return
+            self._reload_running = True
+        while True:
+            with self._reload_lock:
+                if not self._reload_again:
+                    self._reload_running = False
+                    break
+                self._reload_again = False
+            try:
+                with self._paused_intake():
+                    self._reload_pipelines()
+            except Exception:
+                with self._reload_lock:
+                    if not self._reload_again:
+                        self._reload_running = False  # or no later request ever runs
+                        raise
+                LOG.exception("the pipeline reload failed; the one that waits for it starts")
+        self.status.set_ready()
+
+    def _reload_limit(self, name: str) -> float:
+        return self.config.get(name, RELOAD_LIMITS[name])
+
+    @contextmanager
+    def _paused_intake(self) -> Iterator[None]:
+        """Hold new utterances back, after the one in progress has ended.
+
+        When ``reload_drain_timeout`` passes first, the reload starts anyway:
+        that utterance goes on with the old instances while they shut down, so
+        it can end without an answer.
+        """
+        me = get_ident()
+        pause = object()
+        limit = self._reload_limit("reload_intake_timeout")
+        timer = Timer(limit, self._end_pause, (pause, limit))
+        timer.daemon = True
+        with self._intake:
+            self._pause = pause
+        timer.start()
+        try:
+            timeout = self._reload_limit("reload_drain_timeout")
+            deadline = time.monotonic() + timeout
+            with self._intake:
+                # a handler that asks for the reload from inside a round must not wait for itself
+                if not self._intake.wait_for(lambda: all(t == me for t in self._rounds), timeout):
+                    LOG.warning(f"an utterance still runs after reload_drain_timeout ({timeout}s); "
+                                f"the pipeline reload starts, and the utterance can end without an answer")
+            owners = {getattr(plugin, "skill_id", None): p for p, plugin in self.pipeline_plugins.items()}
+            for skill_id in self.intent_dispatcher.wait_for_handlers(owners, deadline):
+                LOG.warning(f"'{owners[skill_id]}' still answers after reload_drain_timeout "
+                            f"({timeout}s); its answer can stop here")
+            yield
+        finally:
+            timer.cancel()
+            self._end_pause(pause)
+
+    def _end_pause(self, pause: object, passed_limit: Optional[float] = None) -> None:
+        """Take utterances again and start the ones that waited, unless ``pause`` ended already."""
+        with self._intake:
+            if self._pause is not pause:
+                return
+            self._pause = None
+            if self._waiting and not self._waiting_runs:
+                self._waiting_runs = True
+                Thread(target=self._run_waiting, name="ovos-waiting-utterances", daemon=True).start()
+        if passed_limit is not None:
+            LOG.error(f"a pipeline reload still runs after reload_intake_timeout "
+                      f"({passed_limit}s); utterances go on with the plugins loaded so far")
+
+    def _run_or_keep(self, handler: Callable, message: Message) -> None:
+        """Run an utterance now, or keep it while a reload runs.
+
+        A kept utterance does not hold its thread: the bus client has few of them,
+        and the reload needs one to hear that a plugin is trained.
+        """
+        me = get_ident()
+        entry = (raw_session_id(message), handler, message)
+        with self._intake:
+            # an utterance also waits behind the older ones of its session
+            sessions = {e[0] for e in (*self._waiting, self._waiting_now) if e}
+            keep = me not in self._rounds and (self._pause is not None or entry[0] in sessions)
+            limit = self.config.get("reload_max_waiting", RELOAD_MAX_WAITING) if keep else 0
+            refuse = keep and len(self._waiting) >= limit
+            if keep and not refuse:
+                self._waiting.append(entry)
+            if not keep:
+                self._rounds = (*self._rounds, me)
+        if refuse:
+            LOG.error(f"{limit} utterances wait for the end of a pipeline reload (reload_max_waiting); "
+                      f"refusing {message.data.get('utterances')} of session '{entry[0]}'")
+            self._stamp_utterance_id(message)
+            self.send_complete_intent_failure(message)
+        elif not keep:
+            self._run_round(handler, message)
+
+    def _run_round(self, handler: Callable, message: Message) -> None:
+        """Run an utterance that ``_rounds`` counts already."""
+        try:
+            handler(self, message)
+        finally:
+            with self._intake:
+                rounds = list(self._rounds)
+                rounds.remove(get_ident())
+                self._rounds = tuple(rounds)
+                self._intake.notify_all()
+
+    def _run_waiting(self) -> None:
+        """Run the kept utterances, oldest first, until none is left or a new reload starts."""
+        while True:
+            with self._intake:
+                self._waiting_now = None
+                if not self._waiting or self._pause is not None:
+                    self._waiting_runs = False
+                    return
+                self._waiting_now = self._waiting.popleft()
+                self._rounds = (*self._rounds, get_ident())
+            _, handler, message = self._waiting_now
+            try:
+                self._run_round(handler, message)
+            except Exception:
+                LOG.exception(f"an utterance that waited for a reload failed: {message.data}")
+
+    def _reload_pipelines(self) -> None:
+        if self.pipeline_plugins and self._config_is_ours:
+            Configuration.reload()
+            self.config = Configuration().get("intents", {})
+            self.intent_dispatcher.timeout = self.config.get("handler_timeout", DEFAULT_HANDLER_TIMEOUT)
+        installed = OVOSPipelineFactory.get_installed_pipeline_ids()
+        LOG.debug(f"Installed pipeline plugins: {installed}")
 
         # Every installed plugin loads, selected or not, because a session may pick
         # another pipeline at runtime. Blacklist entries are bare plugin ids
@@ -257,7 +446,12 @@ class IntentService:
         blacklist = set(self.config.get("blacklisted_pipelines", []))
         active_pipeline = self.config.get("pipeline", [])
 
-        for p in pipeline_plugins:
+        for p in [p for p in self.pipeline_plugins if p in blacklist or p not in installed]:
+            LOG.info(f"Stopping pipeline plugin: '{p}'")
+            self._replace_pipeline(p, None)
+
+        loaded: Dict[str, Listeners] = {}
+        for p in installed:
             if p in blacklist:
                 LOG.info(f"Skipping blacklisted pipeline plugin: '{p}'")
                 # legacy matcher ids (eg. "adapt_high") must be migrated before comparing
@@ -269,12 +463,109 @@ class IntentService:
                                 f"selected in 'intents.pipeline'; the "
                                 f"blacklist wins and it will stay disabled")
                 continue
+            before = self._plugin_listeners()
             try:
-                self.pipeline_plugins[p] = OVOSPipelineFactory.load_plugin(p, bus=self.bus)
-                LOG.debug(f"Loaded pipeline plugin: '{p}'")
+                plugin = OVOSPipelineFactory.load_plugin(p, bus=self.bus)
             except Exception as e:
-                LOG.error(f"Failed to load pipeline plugin '{p}': {e}")
-        self.status.set_ready()
+                old = "; the old instance stays in service" if p in self.pipeline_plugins else ""
+                LOG.error(f"Failed to load pipeline plugin '{p}': {e}{old}")
+                continue
+            LOG.debug(f"Loaded pipeline plugin: '{p}'")
+            loaded[p] = {topic: [f for f in listeners if f not in before[topic]]
+                         for topic, listeners in self._plugin_listeners().items()}
+            # Old and new are both on the bus here. A registration that arrives now
+            # reaches both, and the log, which is the source of the replay below.
+            self._replace_pipeline(p, plugin)
+        self._restore_registrations(loaded)
+
+    def _replace_pipeline(self, plugin_id: str, plugin: Optional[PipelinePlugin]) -> None:
+        """Put ``plugin`` in service, or nothing when None, and stop the instance before it."""
+        old = self.pipeline_plugins.pop(plugin_id, None)
+        if plugin is not None:
+            self.pipeline_plugins[plugin_id] = plugin
+        if old is None:
+            return
+        self._stop_pipeline(old)
+        # match calls that hang in the old instance do not count against the new one
+        with self._match_lock:
+            executor = self._match_executors.pop(plugin_id, None)
+            self._match_abandoned.pop(plugin_id, None)
+            for key in [k for k in self._match_inflight
+                        if _PIPELINE_RE.sub('', _PIPELINE_MIGRATION_MAP.get(k[0], k[0])) == plugin_id]:
+                del self._match_inflight[key]
+        if executor is not None:
+            executor.shutdown(wait=False)
+
+    def _plugin_listeners(self) -> Listeners:
+        return self.registrations.listeners("mycroft.skills.train", "mycroft.ready")
+
+    def _restore_registrations(self, loaded: Dict[str, Listeners]) -> None:
+        """Give the new instances every live registration, and wait until they are trained."""
+        limit = self._reload_limit("reload_replay_timeout")
+        slow = set()
+        # like on the bus, one handler that sleeps does not hold back the next message
+        with_threads = ThreadPoolExecutor(thread_name_prefix="ovos-pipeline-restore")
+
+        def deliver(message: Message) -> None:
+            for plugin_id, listeners in loaded.items():
+                for listener in listeners[message.msg_type]:
+                    try:
+                        with_threads.submit(listener, message).result(limit)
+                    except FutureTimeoutError:
+                        slow.add(plugin_id)
+                    except Exception:
+                        LOG.exception(f"'{plugin_id}' did not take the restored '{message.msg_type}'")
+
+        try:
+            restored = self.registrations.replay(deliver)
+            if not restored:
+                return
+            for plugin_id in sorted(slow):
+                LOG.info(f"'{plugin_id}' takes longer than reload_replay_timeout ({limit}s) "
+                         f"for a registration; the reload does not wait for it")
+            for plugin_id, listeners in loaded.items():
+                self._train_pipeline(plugin_id, listeners["mycroft.skills.train"])
+            # an engine that reads the manifests of other engines reads them again now
+            deliver(Message("mycroft.ready"))
+            LOG.info(f"Restored {restored} registrations into {sorted(loaded)}")
+        finally:
+            with_threads.shutdown(wait=False)
+
+    def _train_pipeline(self, plugin_id: str, trainers: List[Callable]) -> None:
+        """Ask one plugin to train and wait for its ``mycroft.skills.trained``."""
+        if not trainers:
+            return
+        trained = Event()
+
+        def on_trained(_: Message) -> None:
+            trained.set()
+
+        limit = self._reload_limit("reload_train_timeout")
+        self.bus.on("mycroft.skills.trained", on_trained)
+        try:
+            for train in trainers:
+                train(Message("mycroft.skills.train"))
+            if not trained.wait(limit):
+                LOG.error(f"'{plugin_id}' is not trained after reload_train_timeout ({limit}s); "
+                          f"it stays in service and can miss intents")
+        except Exception:
+            LOG.exception(f"'{plugin_id}' failed to train; it stays in service and can miss intents")
+        finally:
+            self.bus.remove("mycroft.skills.trained", on_trained)
+
+    @staticmethod
+    def _stop_pipeline(pipeline) -> None:
+        if hasattr(pipeline, "stop"):
+            try:
+                pipeline.stop()
+            except Exception as e:
+                LOG.warning(f"Failed to stop pipeline {pipeline}: {e}")
+                return
+        if hasattr(pipeline, "shutdown"):
+            try:
+                pipeline.shutdown()
+            except Exception as e:
+                LOG.warning(f"Failed to shutdown pipeline {pipeline}: {e}")
 
     def _handle_transformers(self, message: Message) -> Message:
         """Run the utterance and metadata transformer chains on ``message``."""
@@ -883,6 +1174,7 @@ class IntentService:
             if future is not None and future.done():
                 self._match_inflight.pop(key, None)
 
+    @_after_reload
     @UTTERANCE_DISPATCH.timed
     def handle_utterance(self, message: Message):
         """Handle a user utterance: transform it, resolve the language, then try each
@@ -1157,31 +1449,27 @@ class IntentService:
                                     {"intent": None, "utterance": utterance}))
 
     def shutdown(self) -> None:
+        with self._intake:
+            if self._waiting:
+                LOG.warning(f"{len(self._waiting)} utterances that waited for a reload get no answer")
+            self._waiting = deque()
         for executor in (self._match_executors or {}).values():
             executor.shutdown(wait=False)
         self.intent_dispatcher.shutdown()
         self.intent_manifest.shutdown()
+        self.registrations.shutdown()
         self.utterance_plugins.shutdown()
         self.metadata_plugins.shutdown()
         for pipeline in self.pipeline_plugins.values():
-            if hasattr(pipeline, "stop"):
-                try:
-                    pipeline.stop()
-                except Exception as e:
-                    LOG.warning(f"Failed to stop pipeline {pipeline}: {e}")
-                    continue
-            if hasattr(pipeline, "shutdown"):
-                try:
-                    pipeline.shutdown()
-                except Exception as e:
-                    LOG.warning(f"Failed to shutdown pipeline {pipeline}: {e}")
-                    continue
+            self._stop_pipeline(pipeline)
 
         self.bus.remove(SpecMessage.UTTERANCE, self.handle_utterance)
         self.bus.remove('add_context', self.handle_add_context)
         self.bus.remove('remove_context', self.handle_remove_context)
         self.bus.remove('clear_context', self.handle_clear_context)
         self.bus.remove('intent.service.intent.get', self.handle_get_intent)
+        self.bus.remove('intent.service.skills.deactivate', self._handle_deactivate)
+        self.bus.remove('intent.service.pipelines.reload', self.handle_reload_pipelines)
 
         self.status.set_stopping()
 

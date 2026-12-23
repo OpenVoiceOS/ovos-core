@@ -29,7 +29,7 @@ All events use the OVOS `Message` format: `{type, data, context}`.
 |---|---|---|
 | `intent.service.intent.get` | * → core | Query the pipeline for an intent without triggering it |
 | `intent.service.intent.reply` | core → * | Response to `intent.service.intent.get` |
-| `intent.service.pipelines.reload` | * → core | Reload all pipeline plugins |
+| `intent.service.pipelines.reload` | * → core | Replace all pipeline plugins and restore what skills registered. See [Reloading](pipeline.md#reloading) |
 | `intent.service.skills.activate` | skill → core | Mark a skill as active and as a converse candidate in the session |
 | `intent.service.skills.deactivate` | skill → core | Remove a skill from the active list |
 | `intent.service.active_skills.get` | * → core | Query the current active skill list |

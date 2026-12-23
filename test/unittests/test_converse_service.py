@@ -1013,7 +1013,7 @@ class TestGetResponseHandlers(unittest.TestCase):
         msg = _round("skill.converse.get_response.enable",
                      {"skill_id": "skill_a"}, sess)
 
-        ConverseService.handle_get_response_enable(msg)
+        _make_service().handle_get_response_enable(msg)
 
         self.assertEqual(sess.utterance_states.get("skill_a"),
                          UtteranceState.RESPONSE)
@@ -1027,7 +1027,7 @@ class TestGetResponseHandlers(unittest.TestCase):
         msg = _round("skill.converse.get_response.disable",
                      {"skill_id": "skill_a"}, sess)
 
-        ConverseService.handle_get_response_disable(msg)
+        _make_service().handle_get_response_disable(msg)
 
         self.assertNotEqual(sess.utterance_states.get("skill_a"),
                             UtteranceState.RESPONSE)
@@ -1043,7 +1043,7 @@ class TestGetResponseHandlers(unittest.TestCase):
                       context={"session": sess.serialize()})
 
         with patch("ovos_core.intent_services.converse_service.SessionManager.sync") as mock_sync:
-            ConverseService.handle_get_response_enable(msg)
+            _make_service().handle_get_response_enable(msg)
 
         mock_sync.assert_called_once()
 
@@ -1058,7 +1058,7 @@ class TestGetResponseHandlers(unittest.TestCase):
                       context={"session": sess.serialize()})
 
         with patch("ovos_core.intent_services.converse_service.SessionManager.sync") as mock_sync:
-            ConverseService.handle_get_response_disable(msg)
+            _make_service().handle_get_response_disable(msg)
 
         mock_sync.assert_called_once()
 
@@ -1080,7 +1080,7 @@ class TestGetResponseHandlers(unittest.TestCase):
         msg = _round("skill.converse.get_response.enable",
                      {"skill_id": "skill_a"}, sess, carrier=stale)
 
-        ConverseService.handle_get_response_enable(msg)
+        _make_service().handle_get_response_enable(msg)
 
         self.assertEqual(sess.utterance_states.get("skill_a"),
                          UtteranceState.RESPONSE)
@@ -1100,7 +1100,7 @@ class TestGetResponseHandlers(unittest.TestCase):
         msg = _round("skill.converse.get_response.disable",
                      {"skill_id": "skill_a"}, sess, carrier=stale)
 
-        ConverseService.handle_get_response_disable(msg)
+        _make_service().handle_get_response_disable(msg)
 
         self.assertNotEqual(sess.utterance_states.get("skill_a"),
                             UtteranceState.RESPONSE)
