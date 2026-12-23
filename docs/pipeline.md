@@ -77,7 +77,7 @@ Send `intent.service.pipelines.reload` on the bus to replace every pipeline plug
 5. The new instances get every intent, vocabulary, entity, fallback skill, OCP keyword and lent persona that skills registered. Skills do nothing.
 6. Each plugin that trains does so, one after the other. Then the utterances that waited run one after the other, each with its own session. A new utterance of the same session goes after them.
 
-A reload request that arrives during a reload runs once after it.
+A reload request that arrives during a reload runs once after it, also when that reload fails.
 
 ### Time limits
 
@@ -91,6 +91,8 @@ Each limit is a key of `intents`, in seconds:
 | `reload_intake_timeout` | `180` | the whole reload, for the utterances that wait | They go on with the plugins that are loaded at that time, and new utterances no longer wait. |
 
 The log names the plugin that passes a limit.
+
+`reload_train_timeout` counts for each plugin, and `reload_intake_timeout` once for all of them. With two plugins that train slowly, utterances can go on before the second one is trained.
 
 `reload_max_waiting` limits how many utterances wait, `32` by default. The user of one more utterance hears the error sound at once, as for an utterance that nothing understands, and the log has an error.
 

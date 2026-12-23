@@ -323,8 +323,11 @@ class IntentService:
                 with self._paused_intake():
                     self._reload_pipelines()
             except Exception:
-                self._reload_running = False  # or no later request ever runs
-                raise
+                with self._reload_lock:
+                    if not self._reload_again:
+                        self._reload_running = False  # or no later request ever runs
+                        raise
+                LOG.exception("the pipeline reload failed; the one that waits for it starts")
         self.status.set_ready()
 
     def _reload_limit(self, name: str) -> float:

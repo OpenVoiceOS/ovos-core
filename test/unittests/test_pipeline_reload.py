@@ -212,6 +212,33 @@ def _until(condition):
         time.sleep(0.01)
 
 
+def test_a_late_reload_request_runs_after_a_reload_that_fails(one_engine):
+    bus, service, _, _ = one_engine
+    asked = []
+
+    def fail_once(_):
+        if not asked:
+            asked.append(None)
+            bus.emit(Message(RELOAD))
+            raise ValueError("no")
+
+    with patch.object(service, "_restore_registrations", side_effect=fail_once):
+        bus.emit(Message(RELOAD))
+    assert [e.down for e in Engine.instances] == [True, True, False]
+    # and the one after them
+    bus.emit(Message(RELOAD))
+    assert len(Engine.instances) == 4
+
+
+def test_a_reload_runs_after_one_that_fails_alone(one_engine):
+    bus, service, _, _ = one_engine
+    with patch.object(service, "_restore_registrations", side_effect=ValueError("no")):
+        with pytest.raises(ValueError):
+            service.handle_reload_pipelines(Message(RELOAD))
+    bus.emit(Message(RELOAD))
+    assert [e.down for e in Engine.instances] == [True, True, False]
+
+
 @contextmanager
 def _reload_in_progress(bus, classes, base=Engine):
     """Hold a reload at the load of the new ``base`` instance for the time of the block."""
