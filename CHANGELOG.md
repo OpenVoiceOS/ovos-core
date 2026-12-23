@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.8.0a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.0a2) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.8.0a1...3.8.0a2)
+
+**Merged pull requests:**
+
+- fix: ship the Kabyle locale once, so uv installs the wheel on macOS [\#1146](https://github.com/OpenVoiceOS/ovos-core/pull/1146) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- docs: name the current OpenAI engine in the persona example [\#1145](https://github.com/OpenVoiceOS/ovos-core/pull/1145) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.8.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.0a1) (2026-12-23)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a7...3.8.0a1)
@@ -245,10 +254,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a1...3.7.11a2)
 
-**Closed issues:**
-
-- Stop end-to-end tests fail at random in ovoscope [\#1036](https://github.com/OpenVoiceOS/ovos-core/issues/1036)
-
 **Merged pull requests:**
 
 - refactor: move plugin skill upgrade tracking to ovos\_core.skill\_upgrades [\#1073](https://github.com/OpenVoiceOS/ovos-core/pull/1073) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
@@ -384,10 +389,6 @@
 ## [3.7.5a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a3) (2026-11-27)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a2...3.7.5a3)
-
-**Merged pull requests:**
-
-- test: the load-gap manager stub sets \_distribution\_versions [\#1035](https://github.com/OpenVoiceOS/ovos-core/pull/1035) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.5a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a2) (2026-11-27)
 
