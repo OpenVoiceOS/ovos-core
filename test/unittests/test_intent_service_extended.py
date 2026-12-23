@@ -33,6 +33,7 @@ from ovos_spec_tools import SpecMessage
 from ovos_core.intent_services.service import IntentService
 from ovos_core.intent_services.dispatcher import IntentDispatcher
 from ovos_core.intent_services.manifest import IntentManifest
+from ovos_core.intent_services.registrations import RegistrationLog
 from ovos_core.intent_services.working_session import close_round, open_round
 
 
@@ -72,6 +73,12 @@ def _make_service(config=None) -> IntentService:
     # OVOS-PIPELINE-1 §4.4 match-timeout bound
     svc._match_executors = {}
     svc._match_inflight = {}
+    svc._match_abandoned = {}
+    svc._match_lock = threading.Lock()
+    # state of a pipeline reload
+    svc.registrations = RegistrationLog(bus)
+    svc._reload_lock = threading.Lock()
+    svc._reload_running = svc._reload_again = False
     return svc
 
 
