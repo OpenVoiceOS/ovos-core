@@ -360,8 +360,8 @@ class StopService(ConfidenceMatcherPipeline):
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
-        # ``stop_exact`` holds the stop words that are also a common word, such
-        # as "para" in Portuguese: they count only as the whole utterance
+        # ``stop_exact.voc`` holds the stop words that are also a common word, such
+        # as "para" in Portuguese: in ``stop.voc`` they would match in a sentence
         is_stop = self._locale.voc_match(utterance, 'stop', lang, exact=True) or \
                   self._locale.voc_match(utterance, 'stop_exact', lang, exact=True)
         is_global_stop = self._locale.voc_match(utterance, 'global_stop', lang, exact=True) or \
@@ -385,7 +385,10 @@ class StopService(ConfidenceMatcherPipeline):
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
+        # ``stop_medium.voc`` holds stop phrases that begin with a word of
+        # ``stop_exact.voc``: like that word, they are the whole utterance
         if not (self._locale.voc_match(utterance, 'stop', lang, exact=False) or
+                self._locale.voc_match(utterance, 'stop_medium', lang, exact=True) or
                 self._locale.voc_match(utterance, 'global_stop', lang, exact=False)):
             return None
         return self.match_low(utterances, lang, message)
@@ -406,7 +409,11 @@ class StopService(ConfidenceMatcherPipeline):
         if not stop_vocs:
             return None
 
-        conf = match_one(utterance, stop_vocs)[1]
+        if self._locale.voc_match(utterance, 'stop_exact', lang, exact=True) or \
+                self._locale.voc_match(utterance, 'stop_medium', lang, exact=True):
+            conf = 1.0
+        else:
+            conf = match_one(utterance, stop_vocs)[1]
         if len(self.get_active_skills(message)) > 0:
             conf += 0.1
         conf = round(min(conf, 1.0), 3)

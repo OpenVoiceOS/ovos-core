@@ -162,7 +162,7 @@ Controlled by `FallbackMode` from `ovos-workshop`:
 
 Handles "stop" / "cancel" utterances. Active skills are asked to handle the stop request in priority order. Configured under `skills.stop` in `mycroft.conf`. A config under `intents.ovos-stop-pipeline-plugin` that is not empty takes the place of that block.
 
-The stop words of a language are in `stop.voc`. The medium tier also finds them inside a longer utterance. A stop word that is a common word too, such as the Portuguese "para" ("stop" and "for"), goes in `stop_exact.voc`: only the high tier reads that file, and the word must be the whole utterance.
+The stop words of a language are in `stop.voc`. The medium tier also finds them inside a longer utterance. A stop word that is a common word too, such as the Portuguese "para" ("stop" and "for"), goes in `stop_exact.voc`: the medium tier does not read that file, and the word must be the whole utterance. The phrases that such a word starts, such as "para a música" ("stop the music"), go in `stop_medium.voc`: the high tier does not read that file, so the high tiers of the media and skill intents come first, and the phrase must be the whole utterance.
 
 On the medium and low tiers, an utterance that reaches `min_conf` and contains global-stop vocabulary gives the global stop. A session that blacklists the global stop intent (OVOS-STOP-1 section 6.3) or the stop plugin (OVOS-PIPELINE-1 section 5.3) gets no global stop from the plugin on any tier, and runs the cascade on the medium and low tiers instead.
 

@@ -598,6 +598,7 @@ class TestMatchLow(unittest.TestCase):
         """Fuzzy score below min_conf should return None."""
         self.svc.config = {"min_conf": 0.9}
         with patch.object(self.svc._locale, "voc_list", return_value=["stop"]), \
+             patch.object(self.svc._locale, "voc_match", return_value=False), \
              patch("ovos_core.intent_services.stop_service.match_one",
                    return_value=("stop", 0.3)), \
              patch.object(StopService, "get_active_skills", return_value=[]), \

@@ -22,7 +22,9 @@ SENTENCES = {
               "para casa", "para mim", "muda para português",
               "toca música para dormir",
               "põe um alarme para as sete da manhã",
-              "qual é o tempo para amanhã"],
+              "qual é o tempo para amanhã",
+              "põe um alarme por favor para as sete",
+              "põe um temporizador para a música"],
     "gl-ES": ["para onde vas", "para as sete da mañá", "para mañá",
               "para casa", "para min", "cambia para galego",
               "pon música para durmir", "pon unha alarma para as sete",
@@ -30,14 +32,25 @@ SENTENCES = {
     "es-ES": ["para dónde vas", "para las siete de la mañana", "para mañana",
               "para casa", "para mí", "pon música para dormir",
               "pon una alarma para las siete",
-              "qué tiempo hará para mañana"],
+              "qué tiempo hará para mañana",
+              "pon una alarma por favor para las siete",
+              "pon un temporizador para la música"],
 }
-# stop.voc of these locales holds the bare word, and match_medium finds it
-# inside a sentence
-CONTAINED = pytest.mark.xfail(
-    strict=True, reason="the bare word is in stop.voc of this locale; to move "
-    "it to stop_exact.voc also loses 'para a música', so the native reviewer "
-    "decides")
+# stop phrases that the bare word starts, for match_medium
+PHRASES = {
+    "pt-PT": ["para para", "não, para", "para por favor", "para já",
+              "para agora", "para isso", "para a música", "pára a música",
+              "para a música por favor", "por favor para a música",
+              "para o som", "para o vídeo", "para o alarme",
+              "para o temporizador", "para a rádio", "para de falar",
+              "para de tocar"],
+    "es-ES": ["para para", "no, para", "para por favor", "para ya",
+              "para ahora", "para eso", "para la música",
+              "para la música por favor", "por favor para la música",
+              "para el sonido", "para el vídeo", "para la alarma",
+              "para el temporizador", "para la radio", "para de hablar",
+              "para de tocar"],
+}
 
 
 def stops(utterance, lang, active):
@@ -68,7 +81,21 @@ def test_a_sentence_is_not_an_exact_stop(lang, utterance):
 
 # an active skill lowers the bar of match_medium
 @pytest.mark.parametrize("lang,utterance", [
-    pytest.param(lang, u, marks=CONTAINED if lang in ("pt-PT", "es-ES") else ())
-    for lang, us in SENTENCES.items() for u in us])
+    (lang, u) for lang, us in SENTENCES.items() for u in us])
 def test_a_sentence_is_not_a_fuzzy_stop(lang, utterance):
     assert not stops(utterance, lang, True)[1]
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("lang,utterance", [
+    (lang, u) for lang, us in PHRASES.items() for u in us])
+def test_a_stop_phrase_stops_at_the_medium_stage_only(lang, utterance, active):
+    # the media and skill intents come between the two stages
+    assert stops(utterance, lang, active) == [False, True]
+
+
+@pytest.mark.parametrize("utterance,lang", [
+    ("por favor para", "pt-PT"), ("por favor pára", "pt-PT"),
+    ("pára", "pt-PT"), ("por favor para", "es-ES")])
+def test_the_polite_word_stops(utterance, lang):
+    assert stops(utterance, lang, False)[0]

@@ -64,8 +64,8 @@ class TestStopServiceRealLocale(unittest.TestCase):
 
     def test_stop_matches_pt_pt(self):
         svc = _make_real_service()
-        # ovos_core/intent_services/locale/pt-pt/stop.voc: "(pára|pare)"
-        self.assertTrue(svc._locale.voc_match("pára", "stop", "pt-PT", exact=True))
+        # ovos_core/intent_services/locale/pt-pt/stop.voc: "pare"
+        self.assertTrue(svc._locale.voc_match("pare", "stop", "pt-PT", exact=True))
 
     # -- negative matches: an ordinary utterance that is not a stop word
     #    must NOT match. A matcher that returns true unconditionally (as a
