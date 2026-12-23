@@ -70,12 +70,12 @@ Unloaded or unknown plugins are skipped with a warning: they do not cause startu
 
 Send `intent.service.pipelines.reload` on the bus to replace every pipeline plugin without a restart. `IntentService` also runs these steps when it starts:
 
-1. New utterances wait. The utterance in progress ends first, and so does the answer that a pipeline plugin gives to it.
+1. New utterances wait in a list. The utterance in progress ends first, and so does the answer that a pipeline plugin gives to it.
 2. The configuration is read again, so changed settings apply.
 3. Plugins that are blacklisted or not installed are stopped and removed.
 4. For each installed plugin, a new instance loads and the old one is shut down. When the new instance does not load, the old one stays in service and the log has an error.
 5. The new instances get every intent, vocabulary, entity, fallback skill, OCP keyword and lent persona that skills registered. Skills do nothing.
-6. Each plugin that trains does so, one after the other. Then the utterances that waited go on.
+6. Each plugin that trains does so, one after the other. Then the utterances that waited run one after the other, each with its own session. A new utterance of the same session goes after them.
 
 A reload request that arrives during a reload runs once after it.
 
@@ -88,14 +88,17 @@ Each limit is a key of `intents`, in seconds:
 | `reload_drain_timeout` | `30` | the utterance in progress to end | The reload starts. That utterance goes on with the old instances while they shut down, so it can end without an answer. |
 | `reload_replay_timeout` | `1` | one plugin to take one registration | The reload goes on, and the plugin finishes in the background. |
 | `reload_train_timeout` | `120` | one plugin to train | The new instance stays in service untrained, with an error in the log. It can miss intents until it trains. |
-| `reload_intake_timeout` | `180` | an utterance that waits | The utterance goes on with the plugins that are loaded at that time. |
+| `reload_intake_timeout` | `180` | the whole reload, for the utterances that wait | They go on with the plugins that are loaded at that time, and new utterances no longer wait. |
 
 The log names the plugin that passes a limit.
+
+`reload_max_waiting` limits how many utterances wait, `32` by default. The user of one more utterance hears the error sound at once, as for an utterance that nothing understands, and the log has an error.
 
 ### What a reload loses
 
 - The conversation memory of personas.
 - The counters of the converse plugin for skills that activate themselves.
+- What the OCP plugin knows about the player of a satellite. Until that player sends its next state, a "stop" from the satellite does not find it, and its music goes on.
 - The training of a plugin that fails or does not end in time.
 - The registrations of a named session, when more than 32 named sessions registered something after it. The `default` session has no such limit.
 

@@ -20,10 +20,10 @@ import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from functools import wraps
-from threading import Condition, Event, Lock, get_ident
+from threading import Condition, Event, Lock, Thread, Timer, get_ident
 from uuid import uuid4
-from collections import defaultdict
-from typing import Dict, Iterator, Optional, Tuple, Callable, List
+from collections import defaultdict, deque
+from typing import Dict, Iterator, Optional, Sequence, Tuple, Callable, List
 
 import requests
 from ovos_bus_client.message import Message
@@ -69,7 +69,7 @@ from ovos_core.intent_services.dispatcher import IntentDispatcher, DEFAULT_HANDL
 from ovos_core.intent_services.manifest import IntentManifest
 from ovos_core.intent_services.registrations import Listeners, RegistrationLog
 from ovos_core.intent_services.working_session import (
-    close_round, open_round, pruned_entries, record_pruned, round_session,
+    close_round, open_round, pruned_entries, raw_session_id, record_pruned, round_session,
 )
 from ovos_core.version import OVOS_VERSION_STR, VERSION_MAJOR
 from ovos_plugin_manager.pipeline import OVOSPipelineFactory
@@ -126,9 +126,13 @@ RELOAD_LIMITS = {
     "reload_replay_timeout": 1,
     # for one plugin to train the restored intents
     "reload_train_timeout": 120,
-    # for an utterance that arrives during the reload
+    # for the whole reload, before the utterances that wait go on without its end
     "reload_intake_timeout": 180,
 }
+
+# Utterances kept until a reload ends, key ``intents.reload_max_waiting``. They run
+# one after the other, so the last of a long list gets a very late answer.
+RELOAD_MAX_WAITING = 32
 
 # PIPELINE-1 §5.5 / SESSION-1 §3: a plugin's ``updated_session`` cannot change these
 _DEPLOYMENT_OWNED_SESSION_FIELDS = (
@@ -192,11 +196,10 @@ def on_stopping():
 
 
 def _after_reload(handler: Callable) -> Callable:
-    """Make an utterance handler wait until no pipeline reload runs."""
+    """Keep the utterance for later while a pipeline reload runs."""
     @wraps(handler)
     def wrapper(self, message: Message):
-        with self._utterance_round():
-            return handler(self, message)
+        self._run_or_keep(handler, message)
     return wrapper
 
 
@@ -209,8 +212,11 @@ class IntentService:
     _match_abandoned: Optional[dict] = None
     _match_lock: Optional[Lock] = None
     _intake: Condition = Condition()
-    _intake_paused: bool = False
+    _pause: Optional[object] = None
     _rounds: tuple = ()
+    _waiting: Sequence[tuple] = ()
+    _waiting_runs: bool = False
+    _waiting_now: Optional[tuple] = None
     _config_is_ours: bool = False
 
     def __init__(self, bus, config=None, preload_pipelines=True,
@@ -259,11 +265,17 @@ class IntentService:
         self._reload_lock = Lock()
         self._reload_running = False
         self._reload_again = False
-        # guards the two fields below: a reload pauses the intake of utterances
+        # guards the fields below: a reload pauses the intake of utterances
         self._intake = Condition()
-        self._intake_paused = False
+        # identifies the pause of the running reload
+        self._pause = None
         # threads that run an utterance now
         self._rounds = ()
+        # (session id, handler, message) of each utterance kept during the pause,
+        # whether a thread runs them, and the one that it runs now
+        self._waiting = deque()
+        self._waiting_runs = False
+        self._waiting_now = None
 
         # SkillManager may have connected this bus already; connecting twice
         # would register the SessionManager handlers twice
@@ -327,44 +339,95 @@ class IntentService:
         it can end without an answer.
         """
         me = get_ident()
+        pause = object()
+        limit = self._reload_limit("reload_intake_timeout")
+        timer = Timer(limit, self._end_pause, (pause, limit))
+        timer.daemon = True
         with self._intake:
-            self._intake_paused = True
+            self._pause = pause
+        timer.start()
+        try:
             timeout = self._reload_limit("reload_drain_timeout")
             deadline = time.monotonic() + timeout
-            # a handler that asks for the reload from inside a round must not wait for itself
-            if not self._intake.wait_for(lambda: all(t == me for t in self._rounds), timeout):
-                LOG.warning(f"an utterance still runs after reload_drain_timeout ({timeout}s); "
-                            f"the pipeline reload starts, and the utterance can end without an answer")
-        try:
+            with self._intake:
+                # a handler that asks for the reload from inside a round must not wait for itself
+                if not self._intake.wait_for(lambda: all(t == me for t in self._rounds), timeout):
+                    LOG.warning(f"an utterance still runs after reload_drain_timeout ({timeout}s); "
+                                f"the pipeline reload starts, and the utterance can end without an answer")
             owners = {getattr(plugin, "skill_id", None): p for p, plugin in self.pipeline_plugins.items()}
             for skill_id in self.intent_dispatcher.wait_for_handlers(owners, deadline):
                 LOG.warning(f"'{owners[skill_id]}' still answers after reload_drain_timeout "
                             f"({timeout}s); its answer can stop here")
             yield
         finally:
-            with self._intake:
-                self._intake_paused = False
-                self._intake.notify_all()
+            timer.cancel()
+            self._end_pause(pause)
 
-    @contextmanager
-    def _utterance_round(self) -> Iterator[None]:
-        """Wait until no reload runs, then count this thread as busy with an utterance."""
-        me = get_ident()
+    def _end_pause(self, pause: object, passed_limit: Optional[float] = None) -> None:
+        """Take utterances again and start the ones that waited, unless ``pause`` ended already."""
         with self._intake:
-            if me not in self._rounds:
-                timeout = self._reload_limit("reload_intake_timeout")
-                if not self._intake.wait_for(lambda: not self._intake_paused, timeout):
-                    LOG.error(f"a pipeline reload still runs after reload_intake_timeout "
-                              f"({timeout}s); the utterance goes on with the plugins loaded so far")
-            self._rounds = (*self._rounds, me)
+            if self._pause is not pause:
+                return
+            self._pause = None
+            if self._waiting and not self._waiting_runs:
+                self._waiting_runs = True
+                Thread(target=self._run_waiting, name="ovos-waiting-utterances", daemon=True).start()
+        if passed_limit is not None:
+            LOG.error(f"a pipeline reload still runs after reload_intake_timeout "
+                      f"({passed_limit}s); utterances go on with the plugins loaded so far")
+
+    def _run_or_keep(self, handler: Callable, message: Message) -> None:
+        """Run an utterance now, or keep it while a reload runs.
+
+        A kept utterance does not hold its thread: the bus client has few of them,
+        and the reload needs one to hear that a plugin is trained.
+        """
+        me = get_ident()
+        entry = (raw_session_id(message), handler, message)
+        with self._intake:
+            # an utterance also waits behind the older ones of its session
+            sessions = {e[0] for e in (*self._waiting, self._waiting_now) if e}
+            keep = me not in self._rounds and (self._pause is not None or entry[0] in sessions)
+            limit = self.config.get("reload_max_waiting", RELOAD_MAX_WAITING) if keep else 0
+            refuse = keep and len(self._waiting) >= limit
+            if keep and not refuse:
+                self._waiting.append(entry)
+            if not keep:
+                self._rounds = (*self._rounds, me)
+        if refuse:
+            LOG.error(f"{limit} utterances wait for the end of a pipeline reload (reload_max_waiting); "
+                      f"refusing {message.data.get('utterances')} of session '{entry[0]}'")
+            self._stamp_utterance_id(message)
+            self.send_complete_intent_failure(message)
+        elif not keep:
+            self._run_round(handler, message)
+
+    def _run_round(self, handler: Callable, message: Message) -> None:
+        """Run an utterance that ``_rounds`` counts already."""
         try:
-            yield
+            handler(self, message)
         finally:
             with self._intake:
                 rounds = list(self._rounds)
-                rounds.remove(me)
+                rounds.remove(get_ident())
                 self._rounds = tuple(rounds)
                 self._intake.notify_all()
+
+    def _run_waiting(self) -> None:
+        """Run the kept utterances, oldest first, until none is left or a new reload starts."""
+        while True:
+            with self._intake:
+                self._waiting_now = None
+                if not self._waiting or self._pause is not None:
+                    self._waiting_runs = False
+                    return
+                self._waiting_now = self._waiting.popleft()
+                self._rounds = (*self._rounds, get_ident())
+            _, handler, message = self._waiting_now
+            try:
+                self._run_round(handler, message)
+            except Exception:
+                LOG.exception(f"an utterance that waited for a reload failed: {message.data}")
 
     def _reload_pipelines(self) -> None:
         if self.pipeline_plugins and self._config_is_ours:
@@ -1383,6 +1446,10 @@ class IntentService:
                                     {"intent": None, "utterance": utterance}))
 
     def shutdown(self) -> None:
+        with self._intake:
+            if self._waiting:
+                LOG.warning(f"{len(self._waiting)} utterances that waited for a reload get no answer")
+            self._waiting = deque()
         for executor in (self._match_executors or {}).values():
             executor.shutdown(wait=False)
         self.intent_dispatcher.shutdown()

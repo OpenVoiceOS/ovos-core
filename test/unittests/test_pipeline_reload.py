@@ -1,6 +1,8 @@
 """``intent.service.pipelines.reload``: replace every plugin, then restore what skills registered."""
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +12,7 @@ from ovos_plugin_manager.pipeline import OVOSPipelineFactory
 from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch, PipelinePlugin
 from ovos_utils.fakebus import FakeBus
 from ovos_workshop.intents import IntentBuilder
+from pyee.executor import ExecutorEventEmitter
 from ovos_workshop.skills.fallback import FallbackSkill
 
 from ovos_core.intent_services import registrations
@@ -175,8 +178,8 @@ class Engine(PipelinePlugin):
         self.bus.remove("mycroft.skills.train", self.train)
 
 
-@pytest.fixture
-def one_engine():
+@contextmanager
+def _service_with_one_engine(bus):
     """A service with one plugin, the plugin class to load, and the settings of ``intents``."""
     Engine.instances = []
     settings = {"engine": {}}
@@ -191,10 +194,48 @@ def one_engine():
         factory.load_plugin.side_effect = load
         configuration.return_value.get.side_effect = lambda key, default=None: (
             settings if key == "intents" else default)
-        bus = FakeBus()
         service = IntentService(bus)
         yield bus, service, classes, settings
         service.shutdown()
+
+
+@pytest.fixture
+def one_engine():
+    with _service_with_one_engine(FakeBus()) as parts:
+        yield parts
+
+
+def _until(condition):
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+@contextmanager
+def _reload_in_progress(bus, classes, base=Engine):
+    """Hold a reload at the load of the new ``base`` instance for the time of the block."""
+    loading, load = threading.Event(), threading.Event()
+
+    class LoadsLate(base):
+        def __init__(self, bus, config=None):
+            loading.set()
+            assert load.wait(10)
+            super().__init__(bus, config)
+
+    classes["engine"] = LoadsLate
+    reload = threading.Thread(target=bus.emit, args=(Message(RELOAD),))
+    reload.start()
+    try:
+        assert loading.wait(10)
+        yield
+    finally:
+        load.set()
+        reload.join(10)
+
+
+def _sessions(messages):
+    return [m.context["session"]["session_id"] for m in messages]
 
 
 def _answers(bus, topic="engine:answer"):
@@ -305,30 +346,95 @@ def test_a_late_reload_request_runs_once_after_the_running_one(one_engine):
     assert [e.down for e in Engine.instances] == [True, True, False]
 
 
-def test_an_utterance_waits_until_the_reload_ends(one_engine):
-    bus, service, classes, _ = one_engine
+def test_utterances_wait_until_the_reload_ends_and_keep_order_and_session(one_engine):
+    bus, _, classes, _ = one_engine
     bus.emit(_template())
     answers = _answers(bus)
-    loading, load = threading.Event(), threading.Event()
+    with _reload_in_progress(bus, classes):
+        for session_id in ("s2", "s1", "s3"):
+            bus.emit(_utterance("open the door", ["engine"], session_id))
+        assert answers == []
+    _until(lambda: len(answers) == 3)
+    assert _sessions(answers) == ["s2", "s1", "s3"]
 
-    class Slow(Engine):
-        def __init__(self, bus, config=None):
-            loading.set()
-            assert load.wait(10)
-            super().__init__(bus, config)
 
-    classes["engine"] = Slow
-    reload = threading.Thread(target=bus.emit, args=(Message(RELOAD),))
-    reload.start()
-    assert loading.wait(10)
-    speak = threading.Thread(target=bus.emit, args=(_utterance("open the door", ["engine"]),))
-    speak.start()
-    speak.join(0.3)
-    assert speak.is_alive() and answers == []
-    load.set()
-    speak.join(10)
-    reload.join(10)
-    assert len(answers) == 1
+def test_waiting_utterances_leave_the_bus_its_workers():
+    """The bus client runs handlers on a small pool, and the end of a training needs a worker."""
+    bus = FakeBus()
+    with ThreadPoolExecutor(2) as workers:
+        bus.ee = ExecutorEventEmitter(executor=workers)
+        with _service_with_one_engine(bus) as (_, service, classes, settings):
+            _until(lambda: service.pipeline_plugins)
+            settings["reload_train_timeout"] = 2
+            bus.emit(_template())
+            _until(lambda: Engine.instances[0].samples and len(service.registrations) == 1)
+            answers = _answers(bus)
+            with patch("ovos_core.intent_services.service.LOG") as log:
+                with _reload_in_progress(bus, classes):
+                    for n in range(3):
+                        bus.emit(_utterance("open the door", ["engine"], f"s{n}"))
+                    time.sleep(0.5)  # for the workers to take them
+                _until(lambda: len(answers) == 3)
+            assert log.error.call_args_list == []
+            assert sorted(_sessions(answers)) == ["s0", "s1", "s2"]
+
+
+def test_the_user_of_an_utterance_above_the_limit_hears_the_error_sound(one_engine):
+    bus, _, classes, settings = one_engine
+    settings["reload_max_waiting"] = 1
+    bus.emit(_template())
+    bus.emit(Message(RELOAD))
+    answers = _answers(bus)
+    sounds, unmatched, ended = (_answers(bus, topic) for topic in (
+        "mycroft.audio.play_sound", "ovos.intent.unmatched", "ovos.utterance.handled"))
+    with _reload_in_progress(bus, classes):
+        bus.emit(_utterance("open the door", ["engine"], "first"))
+        bus.emit(_utterance("open the door", ["engine"], "second"))
+        assert [_sessions(m) for m in (sounds, unmatched, ended)] == [["second"]] * 3
+    _until(lambda: answers)
+    assert _sessions(answers) == ["first"]
+
+
+def test_a_reload_that_takes_too_long_no_longer_holds_utterances(one_engine):
+    bus, _, classes, settings = one_engine
+    settings["reload_intake_timeout"] = 0.3
+    bus.emit(_template())
+    answers = _answers(bus)
+    with _reload_in_progress(bus, classes):
+        bus.emit(_utterance("open the door", ["engine"]))
+        assert answers == []
+        _until(lambda: answers)  # from the old instance
+        assert len(Engine.instances) == 1
+
+
+def test_a_new_utterance_waits_only_behind_its_own_session(one_engine):
+    bus, _, classes, _ = one_engine
+    bus.emit(_template(samples=["kept", "next", "other"]))
+    answers = _answers(bus)
+    matching, go = threading.Event(), threading.Event()
+
+    class SlowMatch(Engine):
+        def match(self, utterances, lang, message):
+            if utterances == ["kept"]:
+                matching.set()
+                go.wait(10)
+            return super().match(utterances, lang, message)
+
+    def say(text, session_id):
+        bus.emit(_utterance(text, ["engine"], session_id))
+
+    def heard():
+        return [m.data["utterances"][0] for m in answers]
+
+    with _reload_in_progress(bus, classes, SlowMatch):
+        say("kept", "slow")
+    assert matching.wait(10)
+    say("next", "slow")
+    say("other", "fast")
+    assert heard() == ["other"]
+    go.set()
+    _until(lambda: len(answers) == 3)
+    assert heard() == ["other", "kept", "next"]
 
 
 def _blocked_utterance(bus, service):
