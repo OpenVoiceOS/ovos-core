@@ -563,6 +563,22 @@ class TestContextHandlers(unittest.TestCase):
         ctx = self._add_context({"quiz.test:question": {"value": None}}, "")
         self.assertNotIn("expires_at", ctx["quiz.test:question"])
 
+    def test_add_context_takes_an_entry_without_decay_from_the_message(self):
+        """The store of the default session does not take the whole carrier."""
+        store = Session("default")
+        carried = Session("default")
+        carried.intent_context = {"quiz.test:question": {"value": "on"}}
+        msg = Message("add_context",
+                      data={"context": "quiz_questionLayer", "word": "on",
+                            "key": "question"},
+                      context={"session": carried.serialize(),
+                               "skill_id": "quiz.test"})
+        with patch("ovos_core.intent_services.service.SessionManager.get",
+                   return_value=store):
+            IntentService.handle_add_context(msg)
+        self.assertEqual(store.intent_context["quiz.test:question"],
+                         {"value": "on"})
+
     def test_add_context_with_another_word_writes_the_entry(self):
         ctx = self._add_context({"quiz.test:question": {"value": "old"}}, "new")
         self.assertEqual(ctx["quiz.test:question"]["value"], "new")
