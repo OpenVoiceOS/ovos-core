@@ -1,5 +1,66 @@
 # Changelog
 
+## [3.8.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.0a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a7...3.8.0a1)
+
+**Merged pull requests:**
+
+- feat: install ovos-openai-plugin with the plugins extra [\#1136](https://github.com/OpenVoiceOS/ovos-core/pull/1136) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [3.7.27a7](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a7) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a6...3.7.27a7)
+
+**Merged pull requests:**
+
+- chore: drop the unused rapidfuzz and python-dateutil requirements [\#1135](https://github.com/OpenVoiceOS/ovos-core/pull/1135) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [3.7.27a6](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a6) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a5...3.7.27a6)
+
+**Merged pull requests:**
+
+- chore: drop the number and date parsers from the plugins extra [\#1128](https://github.com/OpenVoiceOS/ovos-core/pull/1128) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [3.7.27a5](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a5) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a4...3.7.27a5)
+
+## [3.7.27a4](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a4) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a3...3.7.27a4)
+
+**Merged pull requests:**
+
+- test: strict xfail for the uniform converse match bound \(\#1027\) [\#1131](https://github.com/OpenVoiceOS/ovos-core/pull/1131) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+- test: strict xfail for everyday phrases in global\_stop.voc \(\#1092\) [\#1130](https://github.com/OpenVoiceOS/ovos-core/pull/1130) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [3.7.27a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a3) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a2...3.7.27a3)
+
+**Merged pull requests:**
+
+- docs: state the disambiguate\_lang rule \(candidate tag kept\) [\#1129](https://github.com/OpenVoiceOS/ovos-core/pull/1129) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
+## [3.7.27a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a2) (2026-12-22)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a1...3.7.27a2)
+
+**Merged pull requests:**
+
+- feat: load skills on a bounded thread pool \(skills.parallel\_load\_workers\) [\#1127](https://github.com/OpenVoiceOS/ovos-core/pull/1127) ([goldyfruit](https://github.com/goldyfruit))
+
+## [3.7.27a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a1) (2026-12-08)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.26a1...3.7.27a1)
+
+**Merged pull requests:**
+
+- fix: the intent service does not write SessionManager.owns\_default\_session [\#1125](https://github.com/OpenVoiceOS/ovos-core/pull/1125) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.26a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.26a1) (2026-12-07)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.25a1...3.7.26a1)
@@ -176,10 +237,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a3...3.7.12a1)
 
-**Merged pull requests:**
-
-- fix\(session\): the resolver tags the utterance and stops writing session.lang [\#1017](https://github.com/OpenVoiceOS/ovos-core/pull/1017) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.7.11a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.11a3) (2026-12-04)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.11a2...3.7.11a3)
@@ -336,50 +393,25 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a1...3.7.5a2)
 
-**Merged pull requests:**
-
-- test: drop the wuu case, linguatag no longer puts wuu near zh [\#1033](https://github.com/OpenVoiceOS/ovos-core/pull/1033) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- perf: start loading skills as soon as the intent service is ready [\#1026](https://github.com/OpenVoiceOS/ovos-core/pull/1026) ([goldyfruit](https://github.com/goldyfruit))
-
 ## [3.7.5a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a1) (2026-10-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.4a1...3.7.5a1)
-
-**Merged pull requests:**
-
-- fix\(deps\): accept ovos-plugin-manager 3 [\#1029](https://github.com/OpenVoiceOS/ovos-core/pull/1029) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.4a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.4a1) (2026-10-08)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.3a1...3.7.4a1)
 
-**Merged pull requests:**
-
-- fix: remove duplicate eu locale directory, fall back to eu-ES [\#1023](https://github.com/OpenVoiceOS/ovos-core/pull/1023) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.7.3a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.3a1) (2026-10-08)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.2a2...3.7.3a1)
-
-**Merged pull requests:**
-
-- fix: raise padacioso floor to 2.4.2a1 [\#1022](https://github.com/OpenVoiceOS/ovos-core/pull/1022) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.2a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.2a2) (2026-10-01)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.2a1...3.7.2a2)
 
-**Merged pull requests:**
-
-- translate\(kab-DZ\): update global\_stop.voc [\#1020](https://github.com/OpenVoiceOS/ovos-core/pull/1020) ([ovos-localize[bot]](https://github.com/apps/ovos-localize))
-
 ## [3.7.2a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.2a1) (2026-09-28)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.1a3...3.7.2a1)
-
-**Merged pull requests:**
-
-- fix\(session\): the match language is not the session preference [\#1018](https://github.com/OpenVoiceOS/ovos-core/pull/1018) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.1a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.1a3) (2026-09-26)
 

@@ -44,6 +44,22 @@ find_skill_plugins()
 
 Each skill gets its own bus connection when `websocket.shared_connection` is `false` in config (isolation from BusBricker-style attacks).
 
+## Parallel Loading
+
+By default a discovery pass loads one skill after another. Set `skills.parallel_load_workers` in `mycroft.conf` to load up to that many skills at the same time:
+
+```json
+{"skills": {"parallel_load_workers": 4}}
+```
+
+- `1`, the default, keeps the sequential load. `0`, a negative number, a fraction such as `2.5` or a value that is not a number also mean `1`. The value is read from the current configuration on each pass, so a reloaded `mycroft.conf` applies to the next pass.
+- The workers are threads of the `ovos-core` process (`SkillManager._load_candidate_skill`), so they share one interpreter lock. They gain the most where a skill waits: a bus round trip, a file or network read in `initialize()`. Two skills that only compute in Python take as long as before. Measure with your skill set before you raise the value.
+- A skill is reserved when a worker starts it, not when the pass queues it. A skill that waits for a worker is not in `_loading_plugin_skills`. If its package is uninstalled while it waits, the uninstall sweep (`_unload_undiscoverable_plugin_skills`) withdraws it and it never loads. If a worker claims it while the sweep runs, the attempt carries the candidate's token, so the sweep's verdict still discards or unloads it. A reinstall queues it again on a later pass.
+- The workers are daemon threads, so a skill whose `initialize()` never returns does not keep the process from exiting.
+- The pass returns the loaded IDs in discovery order and sends one `mycroft.skills.train` after every load in the pass has finished. `mycroft.skills.initialized` and the ready status still come after the whole first pass.
+- A skill's `__init__` and `initialize()` can now run at the same time as those of another skill. A skill that changes shared state there, for example a module-level variable, must protect it with a lock.
+- When the manager stops, the skills that no worker has started are not loaded.
+
 ## Blacklisting
 
 The skill manager does not load a skill whose ID is in `skills.blacklisted_skills` in `mycroft.conf`. To remove a skill for all users, uninstall it.

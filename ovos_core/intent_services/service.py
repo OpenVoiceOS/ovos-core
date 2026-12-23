@@ -227,10 +227,6 @@ class IntentService:
         # would register the SessionManager handlers twice
         if SessionManager.bus is not self.bus:
             SessionManager.connect_to_bus(self.bus)
-        # OVOS-SESSION-2 §2.3, §3.2: this process owns the default-session
-        # store, so its bus clients put the stored default session on a
-        # Message that has none
-        SessionManager.owns_default_session = True
 
         self.bus.on(SpecMessage.UTTERANCE, self.handle_utterance)
 
@@ -301,7 +297,11 @@ class IntentService:
     @staticmethod
     def disambiguate_lang(message: Message) -> str:
         """Pick the query language, in order: ``stt_lang``, ``request_lang``,
-        ``detected_lang`` (each only if enabled), else the message or config lang."""
+        ``detected_lang`` (each only if enabled), else the message or config lang.
+
+        "Enabled" means within ``closest_lang`` distance of an enabled language.
+        The candidate's own tag is returned, not the enabled language it matched
+        (``en-AU`` stays ``en-AU`` when ``en-US`` is enabled)."""
         default_lang = get_message_lang(message)
         valid_langs = message.context.get("valid_langs") or get_valid_languages()
         valid_langs = [standardize_lang(lang) for lang in valid_langs]
@@ -1187,7 +1187,6 @@ class IntentService:
         self.bus.remove('remove_context', self.handle_remove_context)
         self.bus.remove('clear_context', self.handle_clear_context)
         self.bus.remove('intent.service.intent.get', self.handle_get_intent)
-        SessionManager.owns_default_session = False
 
         self.status.set_stopping()
 

@@ -8,12 +8,11 @@ dynamic = ["version"]
 description = "The spiritual successor to Mycroft AI, OVOS is flexible voice assistant software that can be run almost anywhere!"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 dependencies = [
     "requests>=2.26, <3.0",
     "packaging>=20.0",
-    "python-dateutil>=2.6, <3.0",
     "combo-lock>=0.2.2, <0.4",
     "ovos-utils>=0.15.7a3",
     # OVOS-SESSION-2 §5.1 arrival merge (SessionManager.fold_inbound) plus the
@@ -22,7 +21,6 @@ dependencies = [
     "ovos-plugin-manager>=2.12.0a1",
     "ovos-config>=2.1.4a5",
     "ovos-workshop>=9.6.9a1",
-    "rapidfuzz>=3.6,<4.0",
     "ovos-spec-tools[langcodes]>=1.20.0a1",
 ]
 
@@ -66,13 +64,12 @@ plugins = [
     "ovos-translate-server-plugin>=0.0.8a1",
     "ovos-utterance-normalizer>=0.2.5a1",
     "ovos-typed-slots-transformer>=0.0.1a2",
-    "ovos-number-parser>=0.19.8a1",
-    "ovos-date-parser>=0.29.0",
     "ovos-m2v-pipeline>=0.5.4a1",
     "ovos-common-query-pipeline-plugin>=1.1.15a1",
     "ovos-adapt-parser>=1.6.1a1",
     "ovos_ocp_pipeline_plugin>=1.1.28a1",
     "ovos-persona>=0.9.0a15",
+    "ovos-openai-plugin>=2.0.8a1",
     "padacioso>=2.4.2a1",
     "ovos_padatious>=2.0.1a2",
     "keyword-template-matcher>=0.1.3a1",
@@ -88,7 +85,7 @@ skills-essential = [
     "ovos-skill-diagnostics>=0.0.12a2",
     "ovos-skill-parrot>=0.1.31a2",
     "ovos-skill-count>=0.0.6a1",
-    "ovos-skill-randomness>=1.1.0a1; python_version >= \"3.10\"",
+    "ovos-skill-randomness>=1.1.0a1",
 ]
 skills-extra = [
     "ovos-skill-wordnet>=0.5.0a1",

@@ -200,6 +200,16 @@ class TestDisambiguateLang(unittest.TestCase):
                     result = IntentService.disambiguate_lang(msg)
                 self.assertEqual(result, tag)
 
+    def test_close_variant_keeps_its_own_tag_not_the_enabled_one(self):
+        """en-AU is accepted for enabled en-US and stays en-AU (documented rule)."""
+        msg = Message("test", data={}, context={"stt_lang": "en-AU"})
+        with patch("ovos_core.intent_services.service.get_message_lang",
+                   return_value="pt-PT"), \
+             patch("ovos_core.intent_services.service.get_valid_languages",
+                   return_value=["en-US", "pt-PT"]):
+            result = IntentService.disambiguate_lang(msg)
+        self.assertEqual(result, "en-AU")
+
     def test_unrelated_language_is_ignored(self):
         """Distant languages stay outside the threshold and fall through."""
         for tag, supported in (("zh", "en"), ("fr", "es"),

@@ -60,7 +60,7 @@ Each part runs by default. A flag stops one part.
 | Extra | Adds |
 | :--- | :--- |
 | `mycroft` | PHAL, audio, GUI, messagebus and the dinkum listener: an assistant that listens and speaks |
-| `plugins` | Utterance transformers, translation, number and date parsers, and pipeline plugins |
+| `plugins` | The intent engines and other pipeline plugins (Adapt, Padatious, Padacioso, M2V, common query, OCP, persona), translation, and the transformers that correct, normalize or cancel an utterance and read its typed slots |
 | `skills-essential` | A base set of skills, such as date and time, alerts and the "I do not understand" fallback |
 | `skills-<group>` | Skill sets by topic (`extra`, `audio`, `desktop`, `internet`, `gui`, `media`) or by language (`ca`, `pt`, `gl`, `en`) |
 | `test` | The test tools, the demo skills and the pipeline plugins that the tests load |
