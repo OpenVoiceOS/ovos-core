@@ -1073,29 +1073,32 @@ class IntentService:
             expires_at = time.time() + timeout_s if timeout_s > 0 else None
             if expires_at is not None:
                 munged_entry["expires_at"] = expires_at
-            # CONTEXT-1 §5.3: an entry the session already carries without decay
-            # keeps it that way; the default is for an entry this write creates
+            # CONTEXT-1 §5.3: an entry the writer made without decay keeps it that
+            # way. The writer's session travels with the message, and the store of
+            # the default session holds the entry only after it is merged here
+            carried = (message.context.get("session") or {}).get("intent_context") or {}
+
             def undecayed(name):
-                held = ctx.get(name)
-                return (isinstance(held, dict)
+                held = carried.get(name) or ctx.get(name)
+                if (isinstance(held, dict)
                         and held.get("expires_at") is None
                         and held.get("turns_remaining") is None
-                        and (not word or held.get("value") == word))
+                        and (not word or held.get("value") == word)):
+                    return held
 
-            if not undecayed(context):
-                ctx[context] = munged_entry
+            ctx[context] = undecayed(context) or munged_entry
             # the declarative gate looks up the resolved private key; write it too when
             # the producer names the original key and a skill_id
             key = message.data.get('key')
             skill_id = message.context.get('skill_id')
             if key and skill_id:
                 resolved = resolve_key(key, "private", skill_id)
-                if resolved and not undecayed(resolved):
+                if resolved:
                     # fall back to the original key: the munged spelling must not leak into §7 slot injection
                     resolved_entry = {"value": word or key}
                     if expires_at is not None:
                         resolved_entry["expires_at"] = expires_at
-                    ctx[resolved] = resolved_entry
+                    ctx[resolved] = undecayed(resolved) or resolved_entry
             _replace_intent_context(sess, ctx)
 
     @staticmethod
