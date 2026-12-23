@@ -25,8 +25,11 @@ resource, would still pass every existing test. This module builds a real
 matching, positive and negative, in three languages.
 """
 
+import time
 import unittest
 
+from ovos_bus_client.message import Message
+from ovos_bus_client.session import Session
 from ovos_utils.fakebus import FakeBus
 
 from ovos_core.intent_services.stop_service import StopService
@@ -71,6 +74,21 @@ class TestStopServiceRealLocale(unittest.TestCase):
         svc = _make_real_service()
         self.assertTrue(svc._locale.voc_match("stop alles", "global_stop", "nl-BE", exact=True))
         self.assertFalse(svc._locale.voc_match("stop ermee", "global_stop", "nl-BE", exact=True))
+
+    def test_ordinary_nl_be_sentences_stop_nothing(self):
+        """The fuzzy stages match a phrase inside a sentence, so a phrase
+        such as "genoeg" (enough) must not be stop vocabulary."""
+        svc = _make_real_service()
+        session = Session("s1")
+        session.active_handlers = [{"skill_id": "music.test", "activated_at": time.time()}]
+        message = Message("test", context={"session": session.serialize()})
+        self.assertEqual(svc.get_active_skills(message), ["music.test"])
+        for utterance in ("is er genoeg melk", "bomen kappen", "bomen kappen nu"):
+            with self.subTest(utterance):
+                self.assertIsNone(svc.match_high([utterance], "nl-BE", message))
+                self.assertIsNone(svc.match_medium([utterance], "nl-BE", message))
+        match = svc.match_medium(["stop alles"], "nl-BE", message)
+        self.assertEqual(match.match_type, f"{svc.pipeline_id}:global_stop")
 
     # -- negative matches: an ordinary utterance that is not a stop word
     #    must NOT match. A matcher that returns true unconditionally (as a
