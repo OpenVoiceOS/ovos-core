@@ -83,8 +83,13 @@ class TestStopServiceRealLocale(unittest.TestCase):
         session.active_handlers = [{"skill_id": "music.test", "activated_at": time.time()}]
         message = Message("test", context={"session": session.serialize()})
         self.assertEqual(svc.get_active_skills(message), ["music.test"])
-        for utterance in ("is er genoeg melk", "bomen kappen", "bomen kappen nu"):
+        for utterance in ("is er genoeg melk", "bomen kappen", "bomen kappen nu",
+                          "moet het nu ophouden", "laat alles afbreken",
+                          "moet alles stoppen", "moet ik alles beëindigen",
+                          "kan ik alles annuleren", "kan ik alle taken annuleren",
+                          "hij wil niet meer praten"):
             with self.subTest(utterance):
+                self.assertFalse(svc._locale.voc_match(utterance, "global_stop", "nl-BE", exact=False))
                 self.assertIsNone(svc.match_high([utterance], "nl-BE", message))
                 self.assertIsNone(svc.match_medium([utterance], "nl-BE", message))
         match = svc.match_medium(["stop alles"], "nl-BE", message)
