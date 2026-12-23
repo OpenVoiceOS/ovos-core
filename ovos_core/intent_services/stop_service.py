@@ -360,7 +360,10 @@ class StopService(ConfidenceMatcherPipeline):
         # we call flatten in case someone is sending the old style list of tuples
         utterance = flatten_list(utterances)[0]
 
-        is_stop = self._locale.voc_match(utterance, 'stop', lang, exact=True)
+        # ``stop_exact`` holds the stop words that are also a common word, such
+        # as "para" in Portuguese: they count only as the whole utterance
+        is_stop = self._locale.voc_match(utterance, 'stop', lang, exact=True) or \
+                  self._locale.voc_match(utterance, 'stop_exact', lang, exact=True)
         is_global_stop = self._locale.voc_match(utterance, 'global_stop', lang, exact=True) or \
                          (is_stop and not self._has_active_handler(message))
 
