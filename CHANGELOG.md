@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.8.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.0a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a7...3.8.0a1)
+
+**Merged pull requests:**
+
+- feat: install ovos-openai-plugin with the plugins extra [\#1136](https://github.com/OpenVoiceOS/ovos-core/pull/1136) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.7.27a7](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.27a7) (2026-12-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.27a6...3.7.27a7)
@@ -385,10 +393,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a1...3.7.5a2)
 
-**Merged pull requests:**
-
-- test: drop the wuu case, linguatag no longer puts wuu near zh [\#1033](https://github.com/OpenVoiceOS/ovos-core/pull/1033) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.7.5a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a1) (2026-10-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.4a1...3.7.5a1)
@@ -615,15 +619,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
-
-## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
 
 ## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+
+## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
