@@ -1,12 +1,19 @@
 # Changelog
 
+## [3.8.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.1a1) (2026-12-23)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.8.0a2...3.8.1a1)
+
+**Merged pull requests:**
+
+- fix: ship the Kabyle locale once, so uv installs the wheel on macOS [\#1146](https://github.com/OpenVoiceOS/ovos-core/pull/1146) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.8.0a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.0a2) (2026-12-23)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.8.0a1...3.8.0a2)
 
 **Merged pull requests:**
 
-- fix: ship the Kabyle locale once, so uv installs the wheel on macOS [\#1146](https://github.com/OpenVoiceOS/ovos-core/pull/1146) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - docs: name the current OpenAI engine in the persona example [\#1145](https://github.com/OpenVoiceOS/ovos-core/pull/1145) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.8.0a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.0a1) (2026-12-23)
@@ -382,10 +389,6 @@
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a3...3.7.5a4)
 
-**Merged pull requests:**
-
-- ci: run build tests when the default branch gets a commit [\#1038](https://github.com/OpenVoiceOS/ovos-core/pull/1038) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-
 ## [3.7.5a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.5a3) (2026-11-27)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.7.5a2...3.7.5a3)
@@ -620,15 +623,15 @@
 
 ## [3.0.12a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.12a1) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.12a1)
-
-## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
-
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.11a1)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a3...3.0.12a1)
 
 ## [3.0.10a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a3) (2026-08-31)
 
-[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.10a3)
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.11a1...3.0.10a3)
+
+## [3.0.11a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.11a1) (2026-08-31)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.0.10a2...3.0.11a1)
 
 ## [3.0.10a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.0.10a2) (2026-08-31)
 
