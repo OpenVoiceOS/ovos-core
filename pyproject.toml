@@ -69,6 +69,7 @@ plugins = [
     "ovos-adapt-parser>=1.6.1a1",
     "ovos_ocp_pipeline_plugin>=1.1.28a1",
     "ovos-persona>=0.9.0a15",
+    "ovos-openai-plugin>=2.0.8a1",
     "padacioso>=2.4.2a1",
     "ovos_padatious>=2.0.1a2",
     "keyword-template-matcher>=0.1.3a1",
