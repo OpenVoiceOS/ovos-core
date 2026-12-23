@@ -67,6 +67,11 @@ class TestStopServiceRealLocale(unittest.TestCase):
         # ovos_core/intent_services/locale/pt-pt/stop.voc: "(pára|pare)"
         self.assertTrue(svc._locale.voc_match("pára", "stop", "pt-PT", exact=True))
 
+    def test_global_stop_matches_nl_be(self):
+        svc = _make_real_service()
+        self.assertTrue(svc._locale.voc_match("stop alles", "global_stop", "nl-BE", exact=True))
+        self.assertFalse(svc._locale.voc_match("stop ermee", "global_stop", "nl-BE", exact=True))
+
     # -- negative matches: an ordinary utterance that is not a stop word
     #    must NOT match. A matcher that returns true unconditionally (as a
     #    MagicMock does) would fail every one of these. --
