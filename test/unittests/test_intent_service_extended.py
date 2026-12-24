@@ -877,8 +877,10 @@ class TestContextHandlers(unittest.TestCase):
         on top of what the direct session write already carried."""
         sess = Session("s")
         # simulate the direct session write a modern producer performs
-        # BEFORE the legacy compat message is also processed
-        sess.intent_context = {"my.skill:kitchen": {"value": "kitchen"}}
+        # BEFORE the legacy compat message is also processed. Such a producer
+        # stamps its default decay; an entry without one is kept as it is
+        sess.intent_context = {"my.skill:kitchen": {
+            "value": "kitchen", "expires_at": time.time() + 120}}
         msg = Message("add_context",
                       data={"context": "my_skillkitchen", "word": "kitchen",
                             "key": "kitchen"},
