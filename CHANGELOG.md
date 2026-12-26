@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.8.1a2](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.1a2) (2026-12-26)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.8.1a1...3.8.1a2)
+
+**Merged pull requests:**
+
+- docs: rewrite the README and add a docs folder [\#1158](https://github.com/OpenVoiceOS/ovos-core/pull/1158) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [3.8.1a1](https://github.com/OpenVoiceOS/ovos-core/tree/3.8.1a1) (2026-12-23)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-core/compare/3.8.0a2...3.8.1a1)
@@ -337,7 +345,6 @@
 
 - fix: gate intent open-data upload on the top-level open\_data config [\#1050](https://github.com/OpenVoiceOS/ovos-core/pull/1050) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 - refactor: move updated\_session adoption and skill activation out of \_dispatch\_match [\#1042](https://github.com/OpenVoiceOS/ovos-core/pull/1042) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
-- refactor: move match rejection and single-flight cleanup out of handle\_utterance [\#1040](https://github.com/OpenVoiceOS/ovos-core/pull/1040) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
 
 ## [3.7.6a3](https://github.com/OpenVoiceOS/ovos-core/tree/3.7.6a3) (2026-12-03)
 
