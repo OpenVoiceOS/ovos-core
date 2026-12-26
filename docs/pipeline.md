@@ -41,7 +41,7 @@ A session can carry its own `pipeline`, so each client of a server can have a di
 
 A matcher ID is a plugin ID. A plugin with confidence levels adds `-high`, `-medium` or `-low` to its ID. Such a plugin without a suffix tries the three levels in turn.
 
-The service warns once about a matcher ID that no installed plugin gives, and skips it.
+The service skips a matcher ID that no installed plugin gives. The log names the ID in a warning on each utterance.
 
 ## Plugins of this repository
 

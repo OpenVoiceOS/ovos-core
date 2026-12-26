@@ -35,7 +35,7 @@ For this test, the enabled languages are `lang` and `secondary_langs`, or `conte
 
 With `intents.multilingual_matching`, each matcher also tries `lang` and `secondary_langs` before the next matcher runs.
 
-A transformer that translates the utterance does not change the language of the match ([#1151](https://github.com/OpenVoiceOS/ovos-core/issues/1151)). With `multilingual_matching`, the service also tries the language of the new text, when it is `lang` or one of `secondary_langs`.
+A transformer that translates the utterance does not change the language of the match ([#1151](https://github.com/OpenVoiceOS/ovos-core/issues/1151)). With `multilingual_matching`, the service also tries the language of the translated text, when it is `lang` or one of `secondary_langs`.
 
 ## Sessions
 

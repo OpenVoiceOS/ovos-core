@@ -49,7 +49,7 @@ By default, every skill loads at startup. Set `skills.use_deferred_loading` to `
 
 A skill that does not declare its requirements has both, so it waits for the internet. `ovos-core` does not read `gui_before_load`.
 
-At startup, the manager first loads the skills that need no network. Then it sends `ovos.PHAL.internet_check`. When nothing answers, it does its own HTTP check. It sends `mycroft.skills.error` when the network and the internet skills did not load at this point.
+At startup, the manager first loads the skills that need no network. Then it sends `ovos.PHAL.internet_check`. When nothing answers, it does its own HTTP check. It sends `mycroft.skills.error` when the skills that need the network, or the skills that need the internet, did not load at this point.
 
 The manager does not unload a skill when the network, the internet or the GUI goes away.
 

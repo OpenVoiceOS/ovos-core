@@ -27,6 +27,27 @@ SPEC_TOPICS = {
     "AUDIO_STOP": "ovos.audio.stop",
 }
 
+# Topics that the code builds at run time, so no literal holds them
+RUNTIME_TOPICS = {
+    "skillmanager.activate.response": "out",  # message.response()
+    "skillmanager.deactivate.response": "out",  # message.response()
+    "skillmanager.rescan.response": "out",  # message.response()
+    "ovos.skills.list.response": "out",  # message.response()
+    "stop.openvoiceos.activate": "out",  # f"{LEGACY_SKILL_ID}.activate"
+}
+
+NOT_COMPARED = (
+    "transformers.md: the entry point groups, and the section of the utterance, metadata and intent stages "
+    "(ovos-plugin-manager)",
+    "configuration.md: the OVOS_METRICS_* defaults (ovos-utils)",
+    "prerelease-quirks.md: the ovos-core 2.1.1 table (git tag 2.1.1)",
+    "architecture.md: the component and process status tables",
+    "converse-fallback.md: the stop matcher table",
+    "skill-manager.md: the requirement table",
+    "skill-installer.md: the request table",
+    "testing.md: the 'On' column of the CI table",
+)
+
 failures = []
 compared = 0
 
@@ -94,12 +115,16 @@ def commands_flags_extras():
 
 
 def get_calls(path):
-    """``(key, default node or None)`` for each ``x.get("key", default)`` in ``path``."""
-    for node in ast.walk(tree(path)):
+    """``(key, default node or None, receiver)`` for each ``x.get("key", default)`` and
+    ``x.get("key") or default`` in ``path``."""
+    module = tree(path)
+    fallbacks = {id(n.values[0]): n.values[1] for n in ast.walk(module)
+                 if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or)}
+    for node in ast.walk(module):
         if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args \
                 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-            receiver = ast.unparse(node.func.value)
-            yield node.args[0].value, (node.args[1] if len(node.args) > 1 else None), receiver
+            default = node.args[1] if len(node.args) > 1 else fallbacks.get(id(node))
+            yield node.args[0].value, default, ast.unparse(node.func.value)
 
 
 def configuration():
@@ -120,6 +145,7 @@ def configuration():
     literals = {n.value for f in every_file for n in ast.walk(tree(f))
                 if isinstance(n, ast.Constant) and isinstance(n.value, str)}
     documented = set()
+    external = []
     for row in table("configuration.md", "Key"):
         key = code(row[0])
         leaf = key.split(".")[-1]
@@ -127,20 +153,22 @@ def configuration():
         effect = row[-1]
         if "reads this key" not in effect and "ovos-config" not in row[1]:
             check(leaf in literals, f"configuration: the code has no '{leaf}' ({key})")
-        if len(row) < 3 or not row[1].startswith("`") or row[1].startswith("`intents."):
+        unset = len(row) > 2 and row[1] == "unset"
+        if len(row) < 3 or not (unset or row[1].startswith("`")) or row[1].startswith("`intents."):
             continue
         shown = code(row[1])
         if key in constants:
             check(shown == str(constants[key]), f"configuration: {key} is {constants[key]}, docs say {shown}")
             continue
         prefix = next((p for p in files if key.startswith(p)), None)
-        defaults = set()
+        defaults, read = set(), False
         for path in files.get(prefix, every_file):
             for name, default, _ in get_calls(path):
-                if name != leaf or default is None:
+                if name != leaf:
                     continue
-                if isinstance(default, ast.Constant):
-                    value = default.value
+                read = True
+                if isinstance(default, (ast.Constant, ast.UnaryOp)):
+                    value = ast.literal_eval(default)
                     defaults.add(str(value).lower() if isinstance(value, bool) else str(value))
                 elif isinstance(default, (ast.List, ast.Dict)):
                     defaults.add(ast.unparse(default))
@@ -148,9 +176,15 @@ def configuration():
                     defaults.add(default.attr.lower())
                 elif isinstance(default, ast.Name) and default.id.startswith("DEFAULT_"):
                     defaults.add(str(constant(path, default.id)))
-        if defaults:
+        if unset:
+            check(read and not defaults, f"configuration: {key} is not unset in the code: "
+                                         f"read={read}, defaults {sorted(defaults)}")
+        elif not defaults and ("reads this key" in effect or "ovos-config" in row[1]):
+            external.append(key)
+        else:
             check(shown in defaults, f"configuration: {key} default in the code is {sorted(defaults)}, "
                                      f"docs say {shown}")
+    print(f"NOT COMPARED configuration.md: the defaults that other packages set: {', '.join(external)}")
     documented.update(re.findall(r"[a-z_]+", " ".join(
         r[0] for r in table("configuration.md", "Variable"))))
     for path in every_file:
@@ -174,24 +208,80 @@ def topic(node):
 
 
 def bus_messages():
-    text = (ROOT / "docs/bus-events.md").read_text(encoding="utf-8") \
-        + (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
-    documented = {re.sub(r"<[^>]*>", "<>", t) for t in re.findall(r"`([^`\n]+)`", text)}
-    found = set()
+    """Both directions, and the "Way" column of each row in bus-events.md."""
+    found = {}
     for path in sorted(CODE.rglob("*.py")):
         for node in ast.walk(tree(path)):
-            if not (isinstance(node, ast.Call) and node.args):
+            if not isinstance(node, ast.Call):
                 continue
             name = getattr(node.func, "attr", getattr(node.func, "id", ""))
             receiver = ast.unparse(node.func.value) if isinstance(node.func, ast.Attribute) else ""
-            if name == "Message" or name in ("forward", "reply", "_forward_legacy") \
-                    or (name == "on" and receiver.endswith("bus")):
-                index = 1 if name == "_forward_legacy" else 0
-                value = topic(node.args[index])
-                if value and ("." in value or ":" in value or "_context" in value):
-                    found.add(value)
+            sent = [kw.value for kw in node.keywords if kw.arg == "match_type"]  # sent by the dispatch
+            handled = []
+            if node.args and name in ("Message", "forward", "reply"):
+                sent.append(node.args[0])
+            elif name in ("_forward_legacy", "_reply_failed"):
+                sent.append(node.args[1])
+            elif node.args and name in ("on", "once") and receiver.endswith("bus"):
+                handled.append(node.args[0])
+            elif name == "HandlerLifecycle":  # ovos-bus-client sends the three topics
+                for suffix in ("start", "complete", "error"):
+                    found.setdefault(f"mycroft.skill.handler.{suffix}", set()).add("out")
+            for way, nodes in (("out", sent), ("in", handled)):
+                for value in map(topic, nodes):
+                    if value and ("." in value or ":" in value or "_context" in value):
+                        found.setdefault(value, set()).add(way)
+    for value, way in RUNTIME_TOPICS.items():
+        found.setdefault(value, set()).add(way)
+
+    def normal(text):
+        return re.sub(r"<[^>]*>", "<>", text)
+
+    text = (ROOT / "docs/bus-events.md").read_text(encoding="utf-8") \
+        + (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
+    mentioned = {normal(t) for t in re.findall(r"`([^`\n]+)`", text)}
     for value in sorted(found):
-        check(value in documented, f"bus-events: the code uses '{value}', not in bus-events.md")
+        check(value in mentioned, f"bus-events: the code uses '{value}', not in bus-events.md")
+    for row in table("bus-events.md", "Message"):
+        value = normal(code(row[0]))
+        ways = set(row[1].split(", "))
+        check(ways == found.get(value), f"bus-events: '{code(row[0])}' is {sorted(found.get(value, []))} "
+                                        f"in the code, docs say {sorted(ways)}")
+    handled = {value for value, ways in found.items() if value.startswith("skillmanager.") and "in" in ways}
+    same("skill manager messages", {code(r[0]) for r in table("skill-manager.md", "Message")}, handled)
+
+
+def transformer_stages():
+    module = tree(CODE / "transformers.py")
+    classes = {n.name: {t.id: s.value.value for s in n.body if isinstance(s, ast.Assign)
+                        for t in s.targets if t.id == "config_section"}
+               for n in module.body if isinstance(n, ast.ClassDef)}
+    literals = {n.value for f in CODE.rglob("*.py") for n in ast.walk(tree(f))
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    rows = table("transformers.md", "Stage")
+    same("transformer classes", {code(r[1]) for r in rows}, set(classes))
+    for row in rows:
+        name, section = code(row[1]), code(row[2])
+        own = classes.get(name, {}).get("config_section")
+        check(section == own if own else section in literals,
+              f"transformers: the code has no section '{section}' for {name}")
+    same("transformer sections", {code(r[2]) for r in rows},
+         {code(r[0]) for r in table("configuration.md", "Key") if code(r[0]).endswith("_transformers")})
+
+
+def ci_workflows():
+    for row in table("testing.md", "Workflow"):
+        workflow = ROOT / ".github/workflows" / code(row[0])
+        if not workflow.is_file():
+            check(False, f"testing: no workflow {code(row[0])}")
+            continue
+        settings = dict(re.findall(r"^\s*(test_path|install_extras):\s*['\"]?([^'\"\n]+)",
+                                   workflow.read_text(encoding="utf-8"), re.M))
+        for key, cell in (("test_path", row[1]), ("install_extras", row[2])):
+            shown = re.search(r"`([^`]+)`", cell)
+            shown = shown.group(1) if shown else cell
+            check(shown == settings.get(key), f"testing: {code(row[0])} {key} is {settings.get(key)}, "
+                                              f"docs say {shown}")
 
 
 def stop_languages():
@@ -241,8 +331,12 @@ def installer_fallback_metrics():
         check(f"`{family}`" in family_row[1], f"metrics: family {family} is not named")
 
 
-for step in (commands_flags_extras, configuration, bus_messages, stop_languages, installer_fallback_metrics):
+for step in (commands_flags_extras, configuration, bus_messages, transformer_stages, ci_workflows,
+             stop_languages, installer_fallback_metrics):
     step()
+
+for item in NOT_COMPARED:
+    print(f"NOT COMPARED {item}")
 
 for failure in failures:
     print(f"DIFF {failure}")

@@ -17,14 +17,15 @@ This page lists the messages of `ovos-core`. "In" means that the service handles
 | :--- | :--- | :--- |
 | `ovos.utterance.handle` | in | An utterance to handle |
 | `ovos.utterance.cancelled` | out | A transformer cancelled the utterance |
-| `ovos.utterance.handled` | out | The end of the utterance |
-| `ovos.intent.matched` | out | `skill_id`, `intent_name`, `lang`, `utterance`, `slots`, `pipeline_id` |
+| `ovos.utterance.handled` | out, in | The end of the utterance |
+| `ovos.intent.matched` | out, in | `skill_id`, `intent_name`, `lang`, `utterance`, `slots`, `pipeline_id` |
 | `ovos.intent.unmatched` | out | No matcher matched |
-| `ovos.intent.handler.start` | out | The match is sent to the skill |
+| `ovos.intent.handler.start` | out, in | The match is sent to the skill |
 | `ovos.intent.handler.complete` | out | The handler ended |
 | `ovos.intent.handler.error` | out | The handler raised or took too long |
-| `mycroft.skill.handler.complete` | in | The skill reports the end of a handler |
-| `mycroft.skill.handler.error` | in | The skill reports an error of a handler |
+| `mycroft.skill.handler.start` | out | The converse, fallback or stop plugin reports the start of a handler |
+| `mycroft.skill.handler.complete` | in, out | A skill, or the converse, fallback or stop plugin, reports the end of a handler |
+| `mycroft.skill.handler.error` | in, out | The same, for an error of a handler |
 | `<skill_id>.activate` | out | The skill became active |
 | `mycroft.audio.play_sound` | out | A sound for the audio service |
 
