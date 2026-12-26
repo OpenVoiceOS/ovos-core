@@ -1,0 +1,54 @@
+name: Channel Compat
+
+# Run the unit tests against the package versions an OVOS distro release
+# channel pins, instead of against current dev siblings. A change can be green
+# on dev and still break the fleet; this job is the gate for that.
+#
+# This is the third layer of the compat program:
+#
+#   boundary pins  where did the behavior change? (test/backcompat in
+#                  ovos-core and ovos-test-harness)
+#   channels       what does the fleet run? (this file)
+#   dev edge       where is the stack going? (build_tests.yml, ovoscope.yml)
+#
+# Only the alpha channel is checked here, and it is strict. A single virtual
+# environment holding this repository plus a channel's pins can only resolve
+# when the channel's pins agree with this repository's own floors, and a
+# released channel caps the very siblings dev already requires. Alpha sits at
+# or ahead of dev, so it resolves, it runs, and it is also the channel the spec
+# lands in.
+#
+# The released channels are covered instead by ovos-test-harness, which
+# installs each channel's stack rather than this repository against a
+# constraints file, and records the known gaps per channel under
+# test/channel_gaps/. That is where a "does stable still work" question is
+# answered. See https://github.com/OpenVoiceOS/ovos-test-harness.
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  schedule:
+    # The channels move on the distro's schedule, not on this repo's.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  channel-compat:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: alpha
+            url: https://raw.githubusercontent.com/OpenVoiceOS/OpenVoiceOS/main/constraints-alpha.txt
+    name: ${{ matrix.channel }}
+    uses: OpenVoiceOS/gh-automations/.github/workflows/channel-compat.yml@dev
+    secrets: inherit
+    with:
+      channel_url: ${{ matrix.url }}
+      channel_name: ${{ matrix.channel }}
+      soft_fail: false
+      test_path: 'test/unittests'
+      system_deps: 'swig libssl-dev portaudio19-dev libpulse-dev libfann-dev'
+      install_extras: 'mycroft,plugins,skills-essential,lgpl,test'
