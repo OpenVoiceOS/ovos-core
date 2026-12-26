@@ -21,6 +21,7 @@ This page lists the messages of `ovos-core`. "In" means that the service handles
 | `ovos.intent.matched` | out, in | `skill_id`, `intent_name`, `lang`, `utterance`, `slots`, `pipeline_id` |
 | `ovos.intent.unmatched` | out | No matcher matched |
 | `ovos.intent.handler.start` | out, in | The match is sent to the skill |
+| `<skill_id>:<intent_name>` | out | The match message. It starts the intent handler of the skill. See [intent-service](intent-service.md#dispatch). |
 | `ovos.intent.handler.complete` | out | The handler ended |
 | `ovos.intent.handler.error` | out | The handler raised or took too long |
 | `mycroft.skill.handler.start` | out | The converse, fallback or stop plugin reports the start of a handler |

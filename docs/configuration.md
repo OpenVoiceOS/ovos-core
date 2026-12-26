@@ -38,7 +38,7 @@ This page lists the keys of `mycroft.conf` that the code of `ovos-core` reads. T
 | :--- | :--- | :--- |
 | `intents.pipeline` | from `ovos-config` | Matcher IDs in the order of the [pipeline](pipeline.md) |
 | `intents.blacklisted_pipelines` | `[]` | Plugin IDs that the service does not load |
-| `intents.blacklisted_intents` | `[]` | Intents that no session can match. `ovos-bus-client` reads this key. |
+| `intents.blacklisted_intents` | `[]` | Intents that a session cannot match, when the session gives no list of its own. A `blacklisted_intents` list in the session that is not empty replaces this one. `ovos-bus-client` reads this key. |
 | `intents.multilingual_matching` | unset | When true, each matcher also tries the other enabled languages |
 | `intents.match_timeout` | `10` | Seconds that one match call can take |
 | `intents.<plugin id>.match_timeout` | `intents.match_timeout` | The same, for one plugin |

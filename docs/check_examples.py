@@ -34,6 +34,7 @@ RUNTIME_TOPICS = {
     "skillmanager.rescan.response": "out",  # message.response()
     "ovos.skills.list.response": "out",  # message.response()
     "stop.openvoiceos.activate": "out",  # f"{LEGACY_SKILL_ID}.activate"
+    "<>:<>": "out",  # message.reply(match.match_type)
 }
 
 NOT_COMPARED = (

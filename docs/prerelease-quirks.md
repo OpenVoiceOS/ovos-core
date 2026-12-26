@@ -3,7 +3,7 @@
 covers: what the stable release ovos-core 2.1.1 does differently from the code that these pages describe
 source: ovos_core/ at the git tag 2.1.1 and at the branch dev
 generated: no
-verify: python3 docs/check_examples.py
+verify: grep -oE '`(skills|intents)\.[a-z_.]+`' docs/prerelease-quirks.md | tr -d '`' | sed 's/.*\.//' | sort -u | while read k; do git grep -q "$k" HEAD:ovos_core && ! git grep -q "$k" 2.1.1:ovos_core || exit 1; done
 see: index.md
 -->
 
@@ -22,13 +22,15 @@ The other pages describe the prereleases. This page lists what the stable releas
 | Intent query | No `exclude_pipeline` field |
 | Wait for the intent service | No limit. There is no `skills.intent_service_timeout`. |
 | `skillmanager.rescan` | Not handled |
-| Installer failure replies | No `detail` field |
+| Installer failure replies | No reply when the pip command fails. A failed install plays the error sound, and a failed uninstall does not. The other `.failed` replies have no `detail` field. |
 | Match time limit | None. There is no `intents.match_timeout`. |
 | Handler lifecycle | No `ovos.intent.matched` and no `ovos.intent.handler.*` messages |
 | Intent manifest | No `ovos.intent.list` and `ovos.intent.describe` |
 | Stop | Sends only the older topics: `stop:global` and `mycroft.stop`, or `stop:skill` and `<skill_id>.stop`. There is no `ovos.stop`, `ovos.stop.ping` or `<skill_id>:stop`. |
 | Fallback poll time | 0.5 seconds, with no setting |
 | Typed slots | No stage |
+| Transformer order | The plugin with the highest `priority` runs first. There is no `order` list. |
+| Upgrade on install | None. There is no `skills.installer.upgrade`. |
 | Metrics | None |
 | Data upload | No `pipeline` and `core_version` fields |
 
