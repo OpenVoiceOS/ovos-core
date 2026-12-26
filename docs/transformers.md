@@ -1,112 +1,52 @@
-# Transformer Plugins
+# Transformers
 <!-- agent-hint
-covers: which transformer stages run on an utterance before matching
-source: ovos_core/transformers.py
+covers: the four transformer stages of the intent service and how to enable their plugins
+source: ovos_core/transformers.py, ovos_core/intent_services/service.py
 generated: no
-verify: python3 docs/check_page.py docs/transformers.md opm.intent_transformer opm.metadata_transformer opm.utterance_transformer ovos-stt-server recognizer_loop:utterance
-see: personas.md
+verify: python3 docs/check_examples.py
+see: converse-fallback.md
 -->
 
-Transformers are loaded by `IntentService` and run on every utterance before pipeline matching begins. There are three transformer stages, each backed by a separate plugin type.
+A transformer plugin changes an utterance, its metadata or its match. This page tells you when each stage runs and how to enable a plugin.
 
-## Stages
-
-### 1. UtteranceTransformersService
-
-**Entry point group:** `opm.utterance_transformer`
-**Config key:** `utterance_transformers`
-
-Receives the raw utterance list and may rewrite it. Changes are logged as `utterances transformed: X -> Y`. Use cases: spelling correction, canonicalisation, language normalisation.
-
-```python
-utterances, context = utterance_transformers.transform(utterances, context)
-```
-
-### 2. MetadataTransformersService
-
-**Entry point group:** `opm.metadata_transformer`
-**Config key:** `metadata_transformers`
-
-Receives only `message.context` and may enrich it with additional metadata. Does not alter the utterance text. Use cases: speaker identification, emotion detection, tagging detected language.
-
-```python
-context = metadata_transformers.transform(context)
-```
-
-### 3. IntentTransformersService
-
-**Entry point group:** `opm.intent_transformer`
-**Config key:** `intent_transformers`
-
-Runs after a pipeline match is found. Receives and may modify the `IntentHandlerMatch` object before the reply is emitted. Use cases: entity normalisation, confidence adjustment, adding context to the match.
-
-```python
-match = intent_transformers.transform(match)
-```
-
-## Plugin Priority
-
-Chains run in **ascending priority order** per OVOS-TRANSFORM §4: a plugin
-with `priority = 1` runs first (default 50); later plugins see and may
-override earlier plugins' output. An explicit `"order"` list in the config
-section wins over priorities; loaded plugins absent from the list do not
-run.
-
-The runner services themselves are the canonical implementations from
-`ovos_plugin_manager.transformer_services` (re-exported by
-`ovos_core.transformers`); they also implement the OVOS-TRANSFORM §8.1
-cancellation contract: a plugin returning `"canceled": true` +
-`"cancel_reason"` stops the chain, and `handle_utterance` terminates the
-lifecycle with `ovos.utterance.cancelled` → `ovos.utterance.handled`.
-Full contract → [`ovos-plugin-manager/docs/transformers.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/transformers.md).
-
-## Enabling / Disabling Plugins
-
-Each plugin is enabled or disabled in `mycroft.conf` under its service config key:
+## Example
 
 ```json
 {
   "utterance_transformers": {
-    "ovos-utterance-normalizer": {"active": true},
-    "my-custom-transformer": {"active": false}
+    "ovos-utterance-normalizer": {},
+    "my-transformer": {"active": false}
   }
 }
 ```
 
-A plugin not listed in config is not loaded even if installed.
+## Steps
 
-**Split deployments:** shared servers can run some of these chains too.
-`ovos-stt-server` runs utterance transformers on transcripts, and `hivemind-core`
-runs utterance and metadata transformers for text clients. Enable each plugin
-in exactly one place per deployment, or its effect is applied twice.
+1. Install the plugin. `ovos-core[plugins]` installs a set of them.
+2. Name the plugin in the section of its stage, or in the `order` list of that section. No other plugin loads. `"active": false` turns a plugin off.
+3. Restart `ovos-core`.
 
----
+## Stages
 
-## Cross-References
+| Stage | Class | Section | Entry point group | Runs |
+| :--- | :--- | :--- | :--- | :--- |
+| Utterance | `UtteranceTransformersService` | `utterance_transformers` | `opm.transformer.text` | First. Changes the list of utterances and the context. |
+| Metadata | `MetadataTransformersService` | `metadata_transformers` | `opm.transformer.metadata` | Second. Changes the context. |
+| Typed slots | `TypedSlotsTransformersService` | `typed_slots_transformers` | `opm.transformer.typed_slots` | Before the first matcher. Reads numbers, dates and other typed values. |
+| Intent | `IntentTransformersService` | `intent_transformers` | `opm.transformer.intent` | After a match. Changes the match data. |
 
-### Entry point groups
-All three transformer types are discovered via `ovos-plugin-manager`:
+## Order
 
-| Stage | Entry point group | OPM factory function |
-|---|---|---|
-| Utterance | `opm.utterance_transformer` | `find_utterance_transformer_plugins()` |
-| Metadata | `opm.metadata_transformer` | `find_metadata_transformer_plugins()` |
-| Intent | `opm.intent_transformer` | `find_intent_transformer_plugins()` |
+In a stage, the plugin with the lowest `priority` runs first. A list `"order"` in the section sets the order instead. Then a plugin that is not in the list does not run.
 
-→ [`ovos-plugin-manager/docs/plugin-types.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/plugin-types.md)
+The typed slots stage runs one plugin only: the first one in that order.
 
-### Writing transformer plugins
-- Template base classes live in `ovos_plugin_manager.templates` (utterance_transformers, metadata_transformers, intent_transformers).
-- Writing guide → [`ovos-plugin-manager/docs/writing-plugins.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/writing-plugins.md).
+## Rules
 
-### Listener-level transformers (distinct from these)
-`ovos-dinkum-listener` has its own STT-level transformer stage that runs **before** audio is converted to text. These run post-STT but before `recognizer_loop:utterance` is emitted: distinct from the three transformer stages here. See [`ovos-dinkum-listener/docs/transformers.md`](https://github.com/OpenVoiceOS/ovos-dinkum-listener/blob/dev/docs/transformers.md).
-
-### Audio-level transformers
-`ovos-audio` has TTS and dialog transformer stages that run when TTS is synthesised. See [`ovos-audio/docs/transformers.md`](https://github.com/OpenVoiceOS/ovos-audio/blob/dev/docs/transformers.md).
-
-### IntentHandlerMatch
-- `IntentHandlerMatch`: `ovos_plugin_manager.templates.pipeline.IntentHandlerMatch`. Fields: `match_type`, `match_data`, `skill_id`, `utterance`, `updated_session`. Used by `IntentTransformersService`. See [`ovos-plugin-manager/docs/plugin-types.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/plugin-types.md).
+- A transformer cancels an utterance with `canceled: true` and a `cancel_reason` in the context. The stage stops.
+- An intent transformer cannot change the `skill_id` or the `match_type` of a match.
+- When an utterance transformer changes the text, the service removes the `typed_slots` that the sender gave.
+- The service drops the slot types that `ovos-spec-tools` does not know from the typed slots map, and drops a malformed map.
 
 ---
-[← Pipeline](pipeline.md) · [Home](index.md) · [Next →](personas.md)
+[← Pipeline](pipeline.md) · [Home](index.md) · [Next →](converse-fallback.md)

@@ -1,133 +1,83 @@
-# Skill Installer (SkillsStore)
+# Skill installer
 <!-- agent-hint
-covers: how to install and uninstall skills over the bus
-source: ovos_core/skill_installer.py:SkillsStore
+covers: how to install and uninstall skills and Python packages over the bus
+source: ovos_core/skill_installer.py
 generated: no
-verify: python3 docs/check_page.py docs/skill-installer.md
+verify: python3 docs/check_examples.py
 see: bus-events.md
 -->
 
-**Module:** `ovos_core.skill_installer.SkillsStore`
+`SkillsStore` installs and uninstalls Python packages when a bus message asks for it. It refuses each request until you allow it.
 
-`SkillsStore` provides runtime skill and package management via the MessageBus. It is enabled by default in `ovos-core` but can be disabled with `--disable-installer`.
+## Example
 
-## pip Backend
+Set this in `mycroft.conf`:
 
-`SkillsStore` uses `uv pip` if `uv` is on `$PATH` (default in raspOVOS); otherwise falls back to `pip`. A named lock (`ovos_pip.lock`) prevents concurrent installs.
-
-```python
-SkillsStore.UV = shutil.which("uv")  # None if not available
+```json
+{"skills": {"installer": {"allow_pip": true}}}
 ```
 
-## Constraints
+Then send a request:
 
-All installs use a constraints file to avoid dependency conflicts. The default constraints file is fetched from:
-
+```text
+ovos.pip.install   data: {"packages": ["ovos-skill-hello-world"]}
 ```
+
+## Steps
+
+1. Set `skills.installer.allow_pip` to `true`. Each client of the bus can then install code.
+2. Send one of the requests below.
+3. Wait for the `.complete` or `.failed` reply.
+
+## Requests
+
+| Request | Data | Effect |
+| :--- | :--- | :--- |
+| `ovos.skills.install` | `url` | Installs a skill from a GitHub repository |
+| `ovos.skills.uninstall` | `skill` | Uninstalls one package |
+| `ovos.pip.install` | `packages` | Installs each package in order |
+| `ovos.pip.uninstall` | `packages` | Uninstalls each package in order |
+
+The reply topic is the request topic with `.complete` or `.failed`. A `.failed` reply has `error` and `detail`. `detail` holds the last 2000 characters of the output of pip, or nothing when pip did not run.
+
+An `ovos.pip.*` request can name one service with `service_name`. The name of this service is `ovos_core`. It ignores a request for another service.
+
+## Install from GitHub
+
+The `url` must start with `https://github.com/`. The service asks the GitHub API for the repository. It refuses a repository that does not exist, or that has no `pyproject.toml`, `setup.cfg` or `setup.py`. It does not read the files. When GitHub does not answer, or answers with another error, it accepts the URL. Then it installs `git+<url>`.
+
+## Uninstall
+
+Send the name of the package, not the skill ID. The service replaces each `.` of `skill` with `-`, so a skill ID gives a wrong name.
+
+Each name must be a bare distribution name: no version, extras, URL, path or option. A package that the constraints file names cannot be uninstalled. `ovos-core`, `ovos-utils`, `ovos-plugin-manager`, `ovos-config`, `ovos-bus-client` and `ovos-workshop` are also protected. When the service cannot read the whole constraints file, it refuses the request.
+
+## pip and constraints
+
+The service uses `uv pip` when `uv` is on the `PATH`, and `pip` otherwise. It installs with `-c` and the constraints file. The default is:
+
+```text
 https://raw.githubusercontent.com/OpenVoiceOS/ovos-releases/refs/heads/main/constraints-stable.txt
 ```
 
-A custom URL can be set in config under `skills.installer.constraints`.
+`skills.installer.constraints` takes another URL or a local path. A request fails when the service cannot reach the file. See [configuration](configuration.md#skill-installer) for the other keys.
 
-## Configuration
+After a successful request, the [skill manager](skill-manager.md#after-an-install) loads or unloads the skills.
 
-```json
-{
-  "skills": {
-    "installer": {
-      "constraints": "https://...",
-      "sounds": {
-        "pip_error": "snd/error.mp3",
-        "pip_success": "snd/acknowledge.mp3"
-      }
-    }
-  }
-}
-```
+## Errors
 
-Pip installs can be disabled entirely by not enabling the installer subsystem (default in `--disable-installer` mode).
+| Error | Value in `error` |
+| :--- | :--- |
+| `DISABLED` | `pip disabled in mycroft.conf` |
+| `PIP_ERROR` | `error in pip subprocess` |
+| `BAD_URL` | `skill url validation failed` |
+| `NO_PKGS` | `no packages to install` |
 
-## Bus Events
+An error in the uninstall of a skill can give the text of the exception in `error`.
 
-### Install a skill
+## Run the installer alone
 
-```
-ovos.skills.install
-  data: {
-    "packages": ["ovos-skill-foo"],   # pip package names or URLs
-    "constraints": "https://..."      # optional override
-  }
-  → ovos.skills.install.complete  (success)
-  → ovos.skills.install.failed    {"error": "...", "detail": "..."}
-```
-
-### Uninstall a skill
-
-```
-ovos.skills.uninstall
-  data: {"packages": ["ovos-skill-foo"]}
-  → ovos.skills.uninstall.complete
-  → ovos.skills.uninstall.failed  {"error": "...", "detail": "..."}
-```
-
-### Install arbitrary Python packages
-
-```
-ovos.pip.install
-  data: {"packages": ["some-lib>=1.0"]}
-  → ovos.pip.install.complete
-  → ovos.pip.install.failed  {"error": "...", "detail": "..."}
-```
-
-### Uninstall arbitrary Python packages
-
-```
-ovos.pip.uninstall
-  data: {"packages": ["some-lib"]}
-  → ovos.pip.uninstall.complete
-  → ovos.pip.uninstall.failed  {"error": "...", "detail": "..."}
-```
-
-Both uninstall requests take bare distribution names. pip and uv uninstall whatever distribution a requirement names, so an entry carrying a version, extras, a marker, a URL or path, an option or surrounding whitespace (`ovos-core>=0`, `ovos-core[extra]`, `-r file`) is refused before pip runs, along with the rest of the request. A name listed in the constraints file is refused the same way.
-
-### Failure replies
-
-Every `.failed` reply carries two fields. `error` is the `InstallError` value naming the failure (see below); `detail` is the last `FAILURE_DETAIL_CHARS` (2000) characters of what pip or uv printed, so a caller can tell "this version is not published yet" from "this dependency conflicts" without reading the service log. `detail` is an empty string when pip never ran (disabled installer, bad URL, empty package list, protected package).
-
-pip's stdout and stderr are always captured as one stream, whichever backend runs; with `print_logs` (the default) each line is also echoed through the service log as it arrives, prefixed `(pip)`. A non-zero exit raises `RuntimeError` carrying the full captured output.
-
-After a successful install, `ovos-plugin-manager`'s entry point cache is reloaded before the `.complete` message is sent, and `SkillManager` runs a discovery pass on that message, loading the new skill once it passes the same readiness and connectivity gating the periodic scan applies. The periodic scan (every 30 s) remains the backstop. After a successful uninstall the same reload happens before the `.complete` message. On that message, `SkillManager` unloads the skills that are neither discoverable nor declared in installed entry-point metadata: an import failure leaves a still-installed package undiscoverable, and the metadata is what keeps that from unloading it.
-
-## Error Types
-
-| `InstallError` | Meaning |
-|---|---|
-| `DISABLED` | pip disabled in config |
-| `PIP_ERROR` | subprocess returned non-zero |
-| `BAD_URL` | URL validation failed |
-| `NO_PKGS` | empty package list |
+`ovos-skill-installer` runs the installer as its own process. Then start `ovos-core` with `--disable-installer`.
 
 ---
-
-## Cross-References
-
-### Constraints file source
-Default constraints are served from **`ovos-releases`** , the repository that holds the stable/testing/alpha constraint channels. See [`ovos-releases`](https://github.com/OpenVoiceOS/ovos-releases) for the constraints file format. Custom constraints can point to any HTTP URL or local path (`skills.installer.constraints` in `mycroft.conf`).
-
-### Entry point cache reload
-After a successful install, `ovos_plugin_manager` is reloaded via `importlib.reload(ovos_plugin_manager)` to pick up new entry points. `SkillManager` runs a discovery pass on `ovos.skills.install.complete` / `ovos.pip.install.complete` (or on request via `skillmanager.rescan`), and its scan loop (every 30 s) is the backstop. See [`skill-manager.md`](skill-manager.md). See [`ovos-plugin-manager/docs/index.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/index.md).
-
-### `uv` acceleration
-`uv` is a fast pip-compatible installer. It is the default in **raspOVOS**. If `uv` is on `$PATH`, `SkillsStore.UV` is set and `uv pip install` is used instead of `pip`. See the [uv documentation](https://github.com/astral-sh/uv) for setup.
-
-### Configuration
-Config is read from `mycroft.conf` via `ovos_config.config.Configuration` → [`ovos-config/docs/configuration.md`](https://github.com/OpenVoiceOS/ovos-config).
-
-### Security note
-`validate_skill()` accepts only a `https://github.com/` URL. It reads the repository through the GitHub API, with a 3 s timeout. It refuses a repository that does not exist, or that has no `pyproject.toml`, `setup.cfg` or `setup.py`. It does not read the contents of these files. When GitHub does not answer, it accepts the URL.
-
-### Full bus events list
-See [`bus-events.md`](bus-events.md) for the complete SkillsStore event reference.
-
----
-[← Converse and fallback](converse-fallback.md) · [Home](index.md) · [Next →](bus-events.md)
+[← Converse, fallback and stop](converse-fallback.md) · [Home](index.md) · [Next →](bus-events.md)

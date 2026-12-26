@@ -3,7 +3,7 @@
 covers: how to install ovos-core, which extras exist, and which commands start which services
 source: pyproject.toml ([project.scripts], [project.optional-dependencies]), ovos_core/__main__.py
 generated: no
-verify: python3 docs/check_page.py docs/install-and-run.md
+verify: python3 docs/check_examples.py
 see: architecture.md
 -->
 
@@ -12,60 +12,66 @@ This page tells you how to install `ovos-core` and how to start each of its serv
 ## Example
 
 ```bash
-uv venv && uv pip install --prerelease=allow ovos-core ovos-messagebus
-ovos-messagebus &
-ovos-core
+uv venv
+uv pip install --prerelease=allow "ovos-core[plugins,skills-essential]" ovos-messagebus
+.venv/bin/ovos-messagebus &
+.venv/bin/ovos-core
 ```
 
-```text
-INFO - Skills Manager is starting up.
-INFO - IntentService is starting up.
-INFO - ScheduledEventService started
-INFO - IntentService is ready.
-INFO - Skills Manager is ready.
-```
+`--prerelease=allow` is necessary because the stable release does not have much of the behavior that these pages describe. See [prerelease-quirks.md](prerelease-quirks.md).
 
 ## Steps
 
-1. Install a complete assistant with the [ovos-installer](https://github.com/OpenVoiceOS/ovos-installer). On a Raspberry Pi 3B or higher, you can use the [RaspOVOS](https://github.com/OpenVoiceOS/RaspOVOS) image. For a minimal embedded system, use [ovos-buildroot](https://github.com/OpenVoiceOS/ovos-buildroot).
-2. To develop on `ovos-core` alone, install the package with uv, as in the example.
-3. Start `ovos-messagebus` first. Every service connects to it.
+1. Install a complete assistant with the [ovos-installer](https://github.com/OpenVoiceOS/ovos-installer) or the [RaspOVOS](https://github.com/OpenVoiceOS/RaspOVOS) image. To develop on `ovos-core` alone, use the example.
+2. Install the system packages `swig`, `libssl-dev`, `portaudio19-dev` and `libpulse-dev` first, as the CI of this repository does.
+3. Start `ovos-messagebus`. Every service connects to it.
 4. Start `ovos-core`. It runs the skill manager, the intent service, the skill installer and the event scheduler in one process.
-5. Install skills. Find them on [PyPI](https://pypi.org/search/?q=ovos-skill-) or in the [OpenVoiceOS organization](https://github.com/orgs/OpenVoiceOS/repositories?q=skill). The skill manager loads an installed skill without a restart. See [skill-manager.md](skill-manager.md) and [skill-installer.md](skill-installer.md).
+5. Install skills. Find them on [PyPI](https://pypi.org/search/?q=ovos-skill-) or in the [OpenVoiceOS organization](https://github.com/orgs/OpenVoiceOS/repositories?q=skill). The periodic scan of the skill manager finds an installed skill without a restart. See [skill-manager.md](skill-manager.md).
 
 ## Reference
 
 ### Commands
 
-| Command | Module | Starts |
+| Command | Function | Starts |
 | :--- | :--- | :--- |
 | `ovos-core` | `ovos_core.__main__:cli` | Skill manager, intent service, skill installer, event scheduler |
-| `ovos-intent-service` | `ovos_core.intent_services.service:launch_standalone` | The intent service only, with no skills |
+| `ovos-intent-service` | `ovos_core.intent_services.service:launch_standalone` | The intent service only |
 | `ovos-skill-installer` | `ovos_core.skill_installer:launch_standalone` | The skill installer only |
 
 ### Flags of `ovos-core`
 
-Each part runs by default. A flag stops one part.
+Each part runs by default. A flag stops one part. `python -m ovos_core` takes the same flags.
 
 | Flag | Stops |
 | :--- | :--- |
 | `--disable-intent-service` | The intent service. Use it when `ovos-intent-service` runs in its own process. |
-| `--disable-installer` | The skill installer |
+| `--disable-installer` | The skill installer. Use it when `ovos-skill-installer` runs in its own process. |
 | `--disable-event-scheduler` | The bus event scheduler |
-| `--disable-skill-api` | The skill bus API: the services that skills give to other skills |
-| `--disable-file-watcher` | The watcher that sends `ovos.skills.settings_changed` when the `settings.json` of a skill changes |
+| `--disable-skill-api` | The skill bus API: the methods that skills give to other skills |
+| `--disable-file-watcher` | The watcher of the `settings.json` files of the skills |
+
+Without the flag, two processes answer the same messages. With `--disable-intent-service`, `ovos-core` waits for an intent service on the bus before it loads skills.
 
 ### Extras
 
 | Extra | Adds |
 | :--- | :--- |
 | `mycroft` | PHAL, audio, GUI, messagebus and the dinkum listener: an assistant that listens and speaks |
-| `plugins` | The intent engines and other pipeline plugins (Adapt, Padatious, Padacioso, M2V, common query, OCP, persona), translation, and the transformers that correct, normalize or cancel an utterance and read its typed slots |
-| `skills-essential` | A base set of skills, such as date and time, alerts and the "I do not understand" fallback |
-| `skills-<group>` | Skill sets by topic (`extra`, `audio`, `desktop`, `internet`, `gui`, `media`) or by language (`ca`, `pt`, `gl`, `en`) |
+| `plugins` | Intent engines and other pipeline plugins (Adapt, Padatious, Padacioso, M2V, common query, OCP, persona), translation, and transformers |
+| `skills-essential` | A base set of skills, such as alerts, date and time, and the unknown-utterance fallback |
+| `skills-extra` | More skills, such as WordNet, number facts and the camera |
+| `skills-audio` | Audio recording, dictation, volume, nap time |
+| `skills-desktop` | Application launcher, wallpapers, screenshot |
+| `skills-internet` | Weather, web answers, speed test, IP address |
+| `skills-gui` | Home screen, screenshot, color picker |
+| `skills-media` | Radio, news, local media, YouTube Music |
+| `skills-ca` | Catalan skills |
+| `skills-pt` | Portuguese skills |
+| `skills-gl` | Galician skills |
+| `skills-en` | English skills |
 | `test` | The test tools, the demo skills and the pipeline plugins that the tests load |
 
-`pyproject.toml` lists each package of each extra. Install an extra with `uv pip install --prerelease=allow "ovos-core[mycroft]"`.
+`pyproject.toml` lists each package of each extra.
 
 ---
 [Home](index.md) · [Next →](architecture.md)

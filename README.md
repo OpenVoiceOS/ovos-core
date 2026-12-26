@@ -4,53 +4,53 @@
 
 # ovos-core
 <!-- agent-hint
-covers: what ovos-core is, how to install it, and where each topic is documented
-source: pyproject.toml, ovos_core/__main__.py
+covers: what ovos-core is, how to install and start it, and where each topic is documented
+source: pyproject.toml, ovos_core/__main__.py, ovos_core/skill_manager.py
 generated: no
-verify: python3 docs/check_page.py README.md
+verify: python3 docs/check_examples.py
 see: docs/index.md
 -->
 
-`ovos-core` is the skills and intents service of [OpenVoiceOS](https://openvoiceos.org/). It loads the skills, matches each utterance to an intent through an ordered pipeline, and sends the match to the skill that handles it.
+`ovos-core` is the skills and intents service of [OpenVoiceOS](https://openvoiceos.org/). It loads the skills, matches each utterance with an ordered list of matchers, and sends the match to the skill that handles it. It talks to the other services over the messagebus. It does not use the microphone or the speaker.
 
 ## Install
 
-A full assistant needs audio, a listener and a GUI as well. The [ovos-installer](https://github.com/OpenVoiceOS/ovos-installer) and the [RaspOVOS](https://github.com/OpenVoiceOS/RaspOVOS) image install all of them. To install only this service:
+To install a full assistant, with audio, listener and GUI, use the [ovos-installer](https://github.com/OpenVoiceOS/ovos-installer) or the [RaspOVOS](https://github.com/OpenVoiceOS/RaspOVOS) image. To install this service with its intent engines and a base set of skills:
 
 ```bash
-uv pip install --prerelease=allow ovos-core ovos-messagebus
+uv pip install --prerelease=allow "ovos-core[plugins,skills-essential]" ovos-messagebus
 ```
 
-## Quickstart
+`--prerelease=allow` is necessary because the stable release 2.1.1 does not have much of the behavior that these pages describe. See [the differences from 2.1.1](docs/prerelease-quirks.md).
 
-Start the messagebus, then the service:
+## Start
+
+Start the messagebus. Then start the service:
 
 ```bash
 ovos-messagebus &
 ovos-core
 ```
 
-```text
-INFO - Skills Manager is starting up.
-INFO - IntentService is starting up.
-INFO - ScheduledEventService started
-INFO - IntentService is ready.
-INFO - Skills Manager is ready.
-```
+The log shows `IntentService is ready.` and `Skills Manager is ready.` when the service can take utterances. An utterance is an `ovos.utterance.handle` message on the bus.
 
 ## Documentation
 
 | Page | What you get there |
 | :--- | :--- |
-| [docs/index.md](docs/index.md) | The reading order of all pages |
-| [docs/install-and-run.md](docs/install-and-run.md) | Install options, extras and the three commands |
-| [docs/pipeline.md](docs/pipeline.md) | How to set the order of the intent matchers |
-| [docs/personas.md](docs/personas.md) | How to answer with an LLM persona |
-| [docs/bus-events.md](docs/bus-events.md) | Each bus message that the service sends or handles |
-| [docs/testing.md](docs/testing.md) | How to run the unit and end-to-end tests |
+| [Install and run](docs/install-and-run.md) | Commands, flags and extras |
+| [Configuration](docs/configuration.md) | Each `mycroft.conf` key that the service reads, with its default |
+| [Intent pipeline](docs/pipeline.md) | How to set the order of the matchers |
+| [Bus messages](docs/bus-events.md) | The messages that the service sends and handles |
+| [Run the tests](docs/testing.md) | The unit tests and the end-to-end tests |
+| [OVOS technical manual: ovos-core](https://openvoiceos.github.io/beta-technical-manual/core/) | The role of the service in the full platform |
 
-The [technical manual](https://openvoiceos.github.io/ovos-technical-manual) covers the full platform. Ask questions in the [OpenVoiceOS chat](https://matrix.to/#/!XFpdtmgyCoPDxOMPpH:matrix.org?via=matrix.org). Help translate OVOS on the [translation portal](https://gitlocalize.com/users/OpenVoiceOS).
+[docs/index.md](docs/index.md) lists all pages. Ask questions in the [OpenVoiceOS chat](https://matrix.to/#/!XFpdtmgyCoPDxOMPpH:matrix.org?via=matrix.org). Translate OpenVoiceOS on [OVOS Localize](https://openvoiceos.github.io/ovos-localize/).
 
 ## Credits
 
 OpenVoiceOS continues the work of Mycroft AI. The team thanks [NeonGecko](https://neon.ai), [KDE](https://kde.org) and [Blue Systems](https://blue-systems.com) for their support.
+
+## License
+
+[Apache 2.0](LICENSE)
