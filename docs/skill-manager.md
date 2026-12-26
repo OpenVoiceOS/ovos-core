@@ -60,7 +60,7 @@ The manager does not unload a skill when the network, the internet or the GUI go
 | `skillmanager.list` | | Replies `mycroft.skills.list` with `{skill_id: {active, id}}` |
 | `skillmanager.deactivate` | `skill` | Shuts down that skill. The scan does not load it again. |
 | `skillmanager.keep` | `skill` | Shuts down all other skills |
-| `skillmanager.activate` | `skill`, or `all` | Loads a deactivated skill again |
+| `skillmanager.activate` | `skill`: a skill ID, or the value `all` | Loads that deactivated skill again. `all` loads each deactivated skill. |
 | `skillmanager.rescan` | | Runs one scan. Replies `skillmanager.rescan.response` with `{"loaded": [...]}`. |
 
 ## After an install
