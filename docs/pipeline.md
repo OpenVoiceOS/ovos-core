@@ -1,108 +1,96 @@
-# Intent Pipeline
+# Intent pipeline
 <!-- agent-hint
-covers: how to configure the order of the intent matchers and which IDs exist
-source: ovos_core/intent_services/service.py:_PIPELINE_MIGRATION_MAP
+covers: how to set the order of the matchers, which matchers ovos-core ships, and the old matcher names
+source: ovos_core/intent_services/service.py, pyproject.toml ([project.entry-points."opm.pipeline"])
 generated: no
-verify: python3 docs/check_page.py docs/pipeline.md ovos-adapt ovos-ocp ovos-padacioso ovos_commonqa ovos-persona-pipeline-plugin
-see: transformers.md
+verify: python3 docs/check_examples.py
+see: converse-fallback.md
 -->
 
-The pipeline is an ordered list of matchers. Each utterance is passed to matchers in sequence until one returns a match.
+The pipeline is an ordered list of matcher IDs. The intent service calls them in order until one matches.
 
-## Configuration
-
-The pipeline is configured per-session. The default comes from `mycroft.conf`:
+## Example
 
 ```json
 {
   "intents": {
     "pipeline": [
-      "stop_high",
-      "converse",
-      "ocp_high",
-      "padatious_high",
-      "adapt_high",
-      "ocp_medium",
-      "fallback_high",
-      "stop_medium",
-      "adapt_medium",
-      "padatious_medium",
-      "adapt_low",
-      "common_qa",
-      "fallback_medium",
-      "fallback_low"
+      "ovos-stop-pipeline-plugin-high",
+      "ovos-converse-pipeline-plugin",
+      "ovos-padatious-pipeline-plugin-high",
+      "ovos-adapt-pipeline-plugin-high",
+      "ovos-fallback-pipeline-plugin-high",
+      "ovos-stop-pipeline-plugin-medium",
+      "ovos-adapt-pipeline-plugin-medium",
+      "ovos-fallback-pipeline-plugin-medium",
+      "ovos-fallback-pipeline-plugin-low"
     ]
   }
 }
 ```
 
-Pipeline stages are also configurable per-`Session`, allowing HiveMind clients or individual users to have different pipelines.
+## Steps
 
-## Plugin IDs and Stage Names
+1. Install the plugins. `ovos-core[plugins]` installs the common ones.
+2. Set `intents.pipeline` in `mycroft.conf`. The `mycroft.conf` of `ovos-config` holds a default list.
+3. Restart `ovos-core`.
 
-Pipeline plugins are loaded by `OVOSPipelineFactory` from the `opm.pipeline` entry point group. Each plugin ID maps to one or more stage names:
+A session can carry its own `pipeline`, so each client of a server can have a different order.
 
-| Stage name(s) | Plugin ID | Matcher type |
-|---|---|---|
-| `converse` | `ovos-converse-pipeline-plugin` | `PipelinePlugin` |
-| `common_qa` | `ovos-common-query-pipeline-plugin` | `PipelinePlugin` |
-| `fallback_high/medium/low` | `ovos-fallback-pipeline-plugin` | `ConfidenceMatcherPipeline` |
-| `stop_high/medium/low` | `ovos-stop-pipeline-plugin` | `ConfidenceMatcherPipeline` |
-| `adapt_high/medium/low` | `ovos-adapt-pipeline-plugin` | `ConfidenceMatcherPipeline` |
-| `padatious_high/medium/low` | `ovos-padatious-pipeline-plugin` | `ConfidenceMatcherPipeline` |
-| `padacioso_high/medium/low` | `ovos-padacioso-pipeline-plugin` | `ConfidenceMatcherPipeline` |
-| `ocp_high/medium/low/legacy` | `ovos-ocp-pipeline-plugin` | `ConfidenceMatcherPipeline` |
+## Matcher IDs
 
-Plugins that implement `ConfidenceMatcherPipeline` expose `match_high`, `match_medium`, and `match_low` methods; the stage suffix selects which one is called.
+A matcher ID is a plugin ID. A plugin with confidence levels adds `-high`, `-medium` or `-low` to its ID. Such a plugin without a suffix tries the three levels in turn.
 
-## Plugin Resolution
+The service skips a matcher ID that no installed plugin gives. The log names the ID in a warning on each utterance.
 
-`IntentService.get_pipeline_matcher(matcher_id)` resolves a stage name:
+## Plugins of this repository
 
-1. Apply legacy name migration map (e.g. `"converse"` → `"ovos-converse-pipeline-plugin"`)
-2. Strip `-high`/`-medium`/`-low` suffix to get the plugin base ID
-3. Look up the loaded plugin in `self.pipeline_plugins`
-4. Return the appropriate method (`match`, `match_high`, `match_medium`, or `match_low`)
+| Plugin ID | Class | Levels |
+| :--- | :--- | :--- |
+| `ovos-converse-pipeline-plugin` | `ConverseService` | none |
+| `ovos-fallback-pipeline-plugin` | `FallbackService` | high, medium, low |
+| `ovos-stop-pipeline-plugin` | `StopService` | high, medium, low |
 
-Unloaded or unknown plugins are skipped with a warning: they do not cause startup failures.
+Other matchers come from other packages. The `ovos-persona` package gives the persona matchers. See the [persona pipeline](https://openvoiceos.github.io/beta-technical-manual/persona-pipeline/) page of the manual.
 
-## Reloading
+## Loading
 
-Send `intent.service.pipelines.reload` on the bus to trigger a fresh scan and load of all installed pipeline plugins. This is done automatically at `IntentService` startup.
+The intent service loads each installed `opm.pipeline` plugin, also the ones that are not in the pipeline. Each plugin gets the block `intents.<plugin id>` as its configuration.
 
-## Built-in Pipeline Plugins (this repo)
+| To stop | Use |
+| :--- | :--- |
+| A plugin for all sessions | `intents.blacklisted_pipelines`, with plugin IDs. The service does not load the plugin. |
+| A plugin for one session | `session.blacklisted_pipelines`. An entry blocks all levels of the plugin. |
 
-`ovos-core` ships three pipeline plugins registered via its own `pyproject.toml`:
+The service sends `intent.service.pipelines.reload` to itself at startup. Do not send it to a running assistant. The service then creates fresh plugin instances that do not have the intents of the skills, and the old instances stay on the bus. Restart `ovos-core` to change the plugins.
 
-- `ovos-converse-pipeline-plugin` → `ConverseService` (see [`converse-fallback.md`](converse-fallback.md))
-- `ovos-fallback-pipeline-plugin` → `FallbackService` (high/medium/low)
-- `ovos-stop-pipeline-plugin` → `StopService` (high/medium/low)
+## Old matcher names
 
-All other pipeline plugins (`adapt`, `padatious`, `ocp`, etc.) come from separate packages.
+The service accepts these short names and translates them.
 
----
-
-## Cross-References
-
-### Plugin framework
-- **`OVOSPipelineFactory`**: `ovos_plugin_manager.pipeline.OVOSPipelineFactory` → [`ovos-plugin-manager/docs/plugin-types.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/plugin-types.md). Scans the `opm.pipeline` entry point group and instantiates each plugin with a `bus` connection.
-- **`ConfidenceMatcherPipeline`** / **`PipelinePlugin`**: base templates in `ovos_plugin_manager.templates.pipeline`. Writing a new pipeline plugin: [`ovos-plugin-manager/docs/writing-plugins.md`](https://github.com/OpenVoiceOS/ovos-plugin-manager/blob/dev/docs/writing-plugins.md).
-
-### Per-session pipeline
-- The pipeline list is stored on the **`Session`** object: `ovos_bus_client.session.Session.pipeline`. Each HiveMind client or remote session can have an independent pipeline. See [`ovos-bus-client/docs/session.md`](https://github.com/OpenVoiceOS/ovos-bus-client/blob/dev/docs/session.md).
-
-### External pipeline plugins (separate packages)
-| Plugin | Package | Notes |
-|---|---|---|
-| `ovos-adapt-pipeline-plugin` | `ovos-adapt` | Keyword/entity intent matching |
-| `ovos-padatious-pipeline-plugin` | `ovos-padatious` | ML intent matching (Padatious) |
-| `ovos-padacioso-pipeline-plugin` | `ovos-padacioso` | Regex+Padatious hybrid |
-| `ovos-ocp-pipeline-plugin` | `ovos-ocp` | OCP media player pipeline |
-| `ovos-common-query-pipeline-plugin` | `ovos-common-query-pipeline-plugin` | `@common_query()` handler routing; the import package is `ovos_commonqa` |
-| `ovos-persona-pipeline-plugin` | `ovos-persona` | LLM persona / chatbot routing; see [`ovos-persona`](https://github.com/OpenVoiceOS/ovos-persona) |
-
-### Converse & Fallback detail
-→ [`converse-fallback.md`](converse-fallback.md)
+| Old name | Matcher ID |
+| :--- | :--- |
+| `converse` | `ovos-converse-pipeline-plugin` |
+| `common_qa` | `ovos-common-query-pipeline-plugin` |
+| `fallback_high` | `ovos-fallback-pipeline-plugin-high` |
+| `fallback_medium` | `ovos-fallback-pipeline-plugin-medium` |
+| `fallback_low` | `ovos-fallback-pipeline-plugin-low` |
+| `stop_high` | `ovos-stop-pipeline-plugin-high` |
+| `stop_medium` | `ovos-stop-pipeline-plugin-medium` |
+| `stop_low` | `ovos-stop-pipeline-plugin-low` |
+| `adapt_high` | `ovos-adapt-pipeline-plugin-high` |
+| `adapt_medium` | `ovos-adapt-pipeline-plugin-medium` |
+| `adapt_low` | `ovos-adapt-pipeline-plugin-low` |
+| `padacioso_high` | `ovos-padacioso-pipeline-plugin-high` |
+| `padacioso_medium` | `ovos-padacioso-pipeline-plugin-medium` |
+| `padacioso_low` | `ovos-padacioso-pipeline-plugin-low` |
+| `padatious_high` | `ovos-padatious-pipeline-plugin-high` |
+| `padatious_medium` | `ovos-padatious-pipeline-plugin-medium` |
+| `padatious_low` | `ovos-padatious-pipeline-plugin-low` |
+| `ocp_high` | `ovos-ocp-pipeline-plugin-high` |
+| `ocp_medium` | `ovos-ocp-pipeline-plugin-medium` |
+| `ocp_low` | `ovos-ocp-pipeline-plugin-low` |
+| `ocp_legacy` | `ovos-ocp-pipeline-plugin-legacy` |
 
 ---
 [← Intent service](intent-service.md) · [Home](index.md) · [Next →](transformers.md)

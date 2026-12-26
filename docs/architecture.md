@@ -1,112 +1,63 @@
 # Architecture
 <!-- agent-hint
-covers: which components run in the ovos-core process and how they start
-source: ovos_core/__main__.py, ovos_core/skill_manager.py
+covers: which components run in the ovos-core process, how they start and how they stop
+source: ovos_core/__main__.py, ovos_core/skill_manager.py, ovos_core/intent_services/service.py
 generated: no
-verify: python3 docs/check_page.py docs/architecture.md recognizer_loop:utterance
+verify: python3 docs/check_examples.py
 see: skill-manager.md
 -->
 
-## Component Map
+This page shows the parts of the `ovos-core` process and the order in which they start and stop.
 
-```
-ovos-messagebus  (WebSocket pub/sub)
-      │
-      ├── ovos-core  (this repo)
-      │     ├── SkillManager          - loads/unloads skill plugins
-      │     ├── IntentService         - routes utterances through the pipeline
-      │     │     ├── UtteranceTransformersService
-      │     │     ├── MetadataTransformersService
-      │     │     ├── IntentTransformersService
-      │     │     └── Pipeline plugins (Adapt, Padatious, Converse, Fallback, …)
-      │     ├── SkillsStore           - runtime pip install/uninstall
-      │     └── EventScheduler        - timed bus events
-      │
-      ├── ovos-dinkum-listener  - STT / wake-word → recognizer_loop:utterance
-      ├── ovos-audio            - TTS playback
-      ├── ovos-gui              - GUI layer
-      └── ovos-PHAL             - hardware/platform plugins
+## Components
+
+```mermaid
+flowchart TD
+    BUS([ovos-messagebus]) --- CORE[ovos-core]
+    CORE --- SM[SkillManager]
+    CORE --- IS[IntentService]
+    CORE --- SI[SkillsStore]
+    CORE --- ES[EventScheduler]
+    IS --- TR[transformer services]
+    IS --- PL[pipeline plugins]
+    IS --- DI[IntentDispatcher]
+    IS --- MA[IntentManifest]
 ```
 
-## Startup Flow (`ovos-core`)
+| Component | File | Job |
+| :--- | :--- | :--- |
+| `SkillManager` | `ovos_core/skill_manager.py` | Loads and unloads the skill plugins |
+| `IntentService` | `ovos_core/intent_services/service.py` | Runs each utterance through the pipeline |
+| `IntentDispatcher` | `ovos_core/intent_services/dispatcher.py` | Sends the match to the skill and reports how the handler ended |
+| `IntentManifest` | `ovos_core/intent_services/manifest.py` | Keeps the intents that skills registered |
+| `SkillsStore` | `ovos_core/skill_installer.py` | Installs and uninstalls Python packages on request |
+| `EventScheduler` | `ovos-bus-client` | Sends bus messages at a set time |
 
-1. Connect to MessageBus (`MessageBusClient.run_in_thread`)
-2. Instantiate `SkillManager` (daemon thread)
-   - Optionally starts `IntentService`, `SkillsStore`, `EventScheduler`
-3. `SkillManager.run()`:
-   a. Wait for `IntentService` to report ready (`mycroft.intents.is_ready`)
-   b. Load offline skills (`_load_on_startup`)
-   c. Query PHAL for network/internet status → load network/internet skills
-   d. Emit `mycroft.skills.initialized`
-   e. Loop every 30 s: scan for newly installed skills, call watchdog
-      (an installer completion report or `skillmanager.rescan` runs the same scan immediately)
-4. On exit: unload all skills gracefully, shutdown subsystems
+The converse, fallback and stop matchers are pipeline plugins of this repository.
 
-## Subsystem Enable Flags
+## Startup
 
-`SkillManager.__init__` and `main()` accept boolean flags to opt out of subsystems:
+1. The process reads `log_level` and `logs` from the configuration.
+2. When `OVOS_METRICS_ENABLED` is on, the process starts the [metrics endpoint](performance-metrics.md).
+3. It connects to the messagebus and waits for the connection.
+4. `SkillManager` creates the installer, the event scheduler, the intent service, the skill API connection and the settings watcher. A [flag](install-and-run.md#flags-of-ovos-core) can stop each one.
+5. `IntentService` loads the transformers. Then it loads the pipeline plugins and reports ready.
+6. The skill manager thread waits for the intent service. It reads the state directly when the intent service is in the same process. Otherwise it sends `mycroft.intents.is_ready`.
+7. It loads the skills, sends `mycroft.skills.initialized` and reports ready.
+8. Every 30 seconds, it looks for skills that are not loaded.
 
-| Flag | Subsystem |
-|---|---|
-| `enable_intent_service` | `IntentService` |
-| `enable_installer` | `SkillsStore` |
-| `enable_event_scheduler` | `EventScheduler` |
-| `enable_skill_api` | `SkillApi.connect_bus` |
-| `enable_file_watcher` | Settings file watcher |
+When the intent service is not ready after `skills.intent_service_timeout` seconds, the skill manager thread stops with a `RuntimeError`. The process stays up and loads no skill.
 
-CLI equivalents: `--disable-intent-service`, `--disable-installer`, etc.
+## Shutdown
 
-## Process Status States
+On an exit signal, the process shuts down the skills, then the intent service, the installer, the event scheduler and the settings watcher. Then it stops the metrics endpoint and closes the bus connection.
 
-Each subsystem publishes its state to the bus via `ProcessStatus`:
+## Process status
 
-```
-started → alive → ready → stopping
-```
-
-`IntentService` emits `mycroft.intents.is_ready` when it reaches the `ready` state.
+| Request | Answer |
+| :--- | :--- |
+| `mycroft.skills.is_alive`, `mycroft.skills.is_ready`, `mycroft.skills.all_loaded` | The state of the skill manager, as `{"status": bool}` |
+| `mycroft.intents.is_alive`, `mycroft.intents.is_ready`, `mycroft.intents.all_loaded` | The state of the intent service, as `{"status": bool}` |
 
 ---
-
-## Integration Testing
-
-ovos-core's own end-to-end tests live at `test/end2end/` and use **ovoscope**: the OVOS
-end-to-end testing framework. Each test spins up a `MiniCroft` (a `SkillManager` subclass backed
-by `FakeBus`) with a specific set of skill plugins and asserts on the full bus message sequence
-produced by a test utterance.
-
-```
-ovos-core/test/end2end/
-├── test_adapt.py         # Adapt intent pipeline: match, blacklist, intent blacklist
-└── ...                   # additional pipeline tests
-```
-
-What the tests cover:
-
-- Intent pipeline routing (`ovos-adapt-pipeline-plugin`, `ovos-padatious-pipeline-plugin`)
-- Session-level skill blacklisting (`session.blacklisted_skills`)
-- Session-level intent blacklisting (`session.blacklisted_intents`)
-- Message ordering and routing context propagation
-
-These tests are the canonical reference for how ovoscope should be used in any OVOS repo.
-
-See [ovoscope/docs/usage-guide.md](https://github.com/TigreGotico/ovoscope/blob/dev/docs/usage-guide.md) for the full tutorial.
-
----
-
-## Cross-References
-
-| Component | Package | Documentation |
-|---|---|---|
-| **MessageBus server** | `ovos-messagebus` | [`ovos-messagebus/docs/server.md`](https://github.com/OpenVoiceOS/ovos-messagebus/blob/dev/docs/server.md): WebSocket Tornado broker, host/port/SSL config |
-| **`MessageBusClient`** | `ovos-bus-client` | [`ovos-bus-client/docs/client.md`](https://github.com/OpenVoiceOS/ovos-bus-client/blob/dev/docs/client.md): connect, emit, on, `wait_for_response` |
-| **`Message`** | `ovos-bus-client` | [`ovos-bus-client/docs/message.md`](https://github.com/OpenVoiceOS/ovos-bus-client): structure, routing, context keys |
-| **`ProcessStatus`** | `ovos-utils` | [`ovos-utils/docs/process-utils.md`](https://github.com/OpenVoiceOS/ovos-utils/blob/dev/docs/process-utils.md): state machine, callbacks |
-| **`Configuration`** | `ovos-config` | [`ovos-config/docs/configuration.md`](https://github.com/OpenVoiceOS/ovos-config): config stack, `mycroft.conf` location |
-| **`ovos-dinkum-listener`** | `ovos-dinkum-listener` | [`ovos-dinkum-listener/docs/index.md`](https://github.com/OpenVoiceOS/ovos-dinkum-listener/blob/dev/docs/index.md): produces `recognizer_loop:utterance` |
-| **`ovos-audio`** | `ovos-audio` | [`ovos-audio/docs/index.md`](https://github.com/OpenVoiceOS/ovos-audio/blob/dev/docs/index.md): TTS playback, `mycroft.audio.play_sound` |
-| **`ovos-gui`** | `ovos-gui` | [`ovos-gui/docs/architecture.md`](https://github.com/OpenVoiceOS/ovos-gui): GUI adapter plugin system, site_id routing |
-| **`ovos-PHAL`** | `ovos-PHAL` | [`ovos-PHAL/docs/index.md`](https://github.com/OpenVoiceOS/ovos-PHAL): connectivity events, `ovos.PHAL.internet_check` |
-
----
-[← Install and run](install-and-run.md) · [Home](index.md) · [Next →](skill-manager.md)
+[← Install and run](install-and-run.md) · [Home](index.md) · [Next →](configuration.md)

@@ -1,152 +1,164 @@
-# MessageBus Events Reference
+# Bus messages
 <!-- agent-hint
-covers: each bus message that ovos-core sends or handles
-source: ovos_core/intent_services/service.py, ovos_core/skill_manager.py, ovos_core/skill_installer.py
+covers: each bus message that the code of ovos-core sends or handles
+source: ovos_core/**/*.py
 generated: no
-verify: python3 docs/check_page.py docs/bus-events.md dig_for_message gui.page.show recognizer_loop:utterance skillmanager.rescan.response ovos.converse.active.list ovos.converse.active.list.response
+verify: python3 docs/check_examples.py
 see: performance-metrics.md
 -->
 
-All events use the OVOS `Message` format: `{type, data, context}`.
+This page lists the messages of `ovos-core`. "In" means that the service handles the message. "Out" means that it sends it.
 
----
+`ovos-bus-client` translates some spec topics to older names, and back. For example, `ovos.intent.unmatched` also reaches a listener of `complete_intent_failure`. The [process status](architecture.md#process-status) requests are on the architecture page.
 
-## Utterance / Intent Flow
+## Utterance lifecycle
 
-| Event | Direction | Description |
-|---|---|---|
-| `recognizer_loop:utterance` | listener → core | User utterance, triggers intent pipeline |
-| `add_context` | skill → core | Add a context entity to the session |
-| `remove_context` | skill → core | Remove a named context entity |
-| `clear_context` | skill → core | Clear all context entities |
-| `ovos.utterance.cancelled` | core → * | Utterance was cancelled (cancel word detected) |
-| `ovos.utterance.handled` | core → * | Utterance processing complete (match or failure) |
-| `complete_intent_failure` | core → * | No pipeline stage could handle the utterance |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `ovos.utterance.handle` | in | An utterance to handle |
+| `ovos.utterance.cancelled` | out | A transformer cancelled the utterance |
+| `ovos.utterance.handled` | out, in | The end of the utterance |
+| `ovos.intent.matched` | out, in | `skill_id`, `intent_name`, `lang`, `utterance`, `slots`, `pipeline_id` |
+| `ovos.intent.unmatched` | out | No matcher matched |
+| `ovos.intent.handler.start` | out, in | The match is sent to the skill |
+| `<skill_id>:<intent_name>` | out | The match message. It starts the intent handler of the skill. See [intent-service](intent-service.md#dispatch). |
+| `ovos.intent.handler.complete` | out | The handler ended |
+| `ovos.intent.handler.error` | out | The handler raised or took too long |
+| `mycroft.skill.handler.start` | out | The converse, fallback or stop plugin reports the start of a handler |
+| `mycroft.skill.handler.complete` | in, out | A skill, or the converse, fallback or stop plugin, reports the end of a handler |
+| `mycroft.skill.handler.error` | in, out | The same, for an error of a handler |
+| `<skill_id>.activate` | out | The skill became active |
+| `mycroft.audio.play_sound` | out | A sound for the audio service |
 
-## Intent Service API
+## Intent service
 
-| Event | Direction | Description |
-|---|---|---|
-| `intent.service.intent.get` | * → core | Query the pipeline for an intent without triggering it |
-| `intent.service.intent.reply` | core → * | Response to `intent.service.intent.get` |
-| `intent.service.pipelines.reload` | * → core | Reload all pipeline plugins |
-| `intent.service.skills.activate` | skill → core | Mark a skill as active and as a converse candidate in the session |
-| `intent.service.skills.deactivate` | skill → core | Remove a skill from the active list |
-| `intent.service.active_skills.get` | * → core | Query the current active skill list |
-| `mycroft.intents.is_ready` | * → core | Health-check: is IntentService ready? |
-| `ovos.intent.list` | * → core | Query what the intent manifest holds (INTENT-4 §10.1); optional filters `skill_id`, `lang`, `session_id` |
-| `ovos.intent.list.response` | core → * | Response to `ovos.intent.list`: `{ok, intents: [{skill_id, intent_name, lang, method, enabled, session_id}]}` |
-| `ovos.intent.describe` | * → core | Fetch stored registration payloads (INTENT-4 §10.2); `skill_id` is required and bounds the reply, `intent_name`, `lang`, `method` and `session_id` are optional filters |
-| `ovos.intent.describe.response` | core → * | Response to `ovos.intent.describe`: `{ok, definitions: [{skill_id, intent_name, lang, method, session_id, definition}]}`, ordered `default` session first then by session, intent, language and method, or `{ok: false, error}` |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `intent.service.intent.get` | in | Ask which intent matches |
+| `intent.service.intent.reply` | out | The answer |
+| `intent.service.pipelines.reload` | in, out | Load the pipeline plugins. See [pipeline](pipeline.md#loading). |
+| `intent.service.skills.activate` | in | A skill asks to be active |
+| `intent.service.skills.activated` | out | The request was allowed |
+| `intent.service.skills.deactivate` | in | A skill asks to leave |
+| `intent.service.skills.deactivated` | out | The skill left |
+| `intent.service.active_skills.get` | in | Ask for the converse candidates |
+| `intent.service.active_skills.reply` | out | The answer |
+| `add_context` | in | Add an intent context entry |
+| `remove_context` | in | Remove one entry |
+| `clear_context` | in | Remove all entries |
+| `mycroft.intents.is_ready` | out | The skill manager asks for an intent service in another process |
 
-## Skill Manager
+## Intent manifest
 
-| Event | Direction | Description |
-|---|---|---|
-| `mycroft.skills.initialized` | core → * | All startup skills loaded, manager ready |
-| `mycroft.skills.train` | core → * | Request pipeline intent training |
-| `mycroft.skill.loaded` | core → * | A skill was successfully loaded |
-| `mycroft.skills.list` | core → * | Response to `skillmanager.list` |
-| `mycroft.skills.error` | core → * | Some skills failed to load on startup |
-| `skillmanager.list` | * → core | Request list of loaded skills |
-| `skillmanager.activate` | * → core | Activate (load) a skill by ID |
-| `skillmanager.deactivate` | * → core | Deactivate (unload) a skill by ID |
-| `skillmanager.keep` | * → core | Deactivate all skills except one |
-| `skillmanager.rescan` | * → core | Scan for newly installed skills now instead of waiting for the periodic scan |
-| `skillmanager.rescan.response` | core → * | Response to `skillmanager.rescan`: `{loaded: [skill_id, ...]}`, the ids that pass loaded; empty when it loaded nothing |
-| `ovos.skills.settings_changed` | core → * | A skill's `settings.json` file changed |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `ovos.intent.register.keyword` | in | A keyword intent of a skill |
+| `ovos.intent.register.template` | in | A template intent of a skill |
+| `ovos.intent.deregister` | in | Remove an intent |
+| `ovos.intent.enable` | in | Enable an intent |
+| `ovos.intent.disable` | in | Disable an intent |
+| `ovos.skill.deregister` | in | Remove a skill |
+| `ovos.skill.loaded` | in | A skill and its capabilities |
+| `ovos.intent.list` | in | Optional `skill_id`, `lang`, `session_id` |
+| `ovos.intent.list.response` | out | `ok`, `intents` |
+| `ovos.intent.describe` | in | `skill_id`, and optional `intent_name`, `lang`, `method`, `session_id` |
+| `ovos.intent.describe.response` | out | `ok`, `definitions` or `error` |
+| `ovos.skills.list` | in | Optional `session_id` |
+| `ovos.skills.list.response` | out | `ok`, `skills` |
 
 ## Converse
 
-| Event | Direction | Description |
-|---|---|---|
-| `converse:skill` | * → core | Route an utterance to a specific skill's converse handler |
-| `{skill_id}.converse.request` | core → skill | Ask a skill to handle converse |
-| `skill.converse.get_response.enable` | skill → core | Lock converse to this skill (during `get_response`) |
-| `skill.converse.get_response.disable` | skill → core | Release converse lock |
-| `ovos.converse.active.list` | observer → core | Request a snapshot of the session's `converse_handlers` |
-| `ovos.converse.active.list.response` | core → observer | Reply with `converse_handlers`, a list of `{skill_id, activated_at}` |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `converse:skill` | out, in | The converse match, handled by the converse plugin |
+| `ovos.converse.ping` | out | Ask all candidates |
+| `<skill_id>.converse.ping` | out | Ask one candidate |
+| `ovos.converse.pong` | in | An answer |
+| `skill.converse.pong` | in | An answer on the older topic |
+| `<skill_id>.converse.request` | out | Give the utterance to the skill |
+| `skill.converse.response` | in | The skill ended converse |
+| `<skill_id>.converse.get_response` | out | Give the utterance to a `get_response` call |
+| `skill.converse.get_response.enable` | in | Start the window |
+| `skill.converse.get_response.disable` | in | End the window |
+| `ovos.converse.active.list` | in | Ask for the candidates of the session |
+| `ovos.converse.active.list.response` | out | `converse_handlers` with `skill_id` and `activated_at` |
 
 ## Fallback
 
-| Event | Direction | Description |
-|---|---|---|
-| `ovos.skills.fallback.register` | skill → core | Register as a fallback skill with a priority |
-| `ovos.skills.fallback.deregister` | skill → core | Deregister from fallback |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `ovos.skills.fallback.register` | in | `skill_id`, `priority` |
+| `ovos.skills.fallback.deregister` | in | `skill_id` |
+| `ovos.skills.fallback.ping` | out | Ask which skills can handle the utterance |
+| `ovos.skills.fallback.pong` | in | `skill_id`, `can_handle` |
+| `ovos.skills.fallback.<skill_id>.request` | out | The fallback dispatch |
+| `ovos.skills.fallback.<skill_id>.start` | in | The skill started |
+| `ovos.skills.fallback.<skill_id>.response` | in | The skill ended |
 
-## Skill Installer
+## Stop
 
-| Event | Direction | Description |
-|---|---|---|
-| `ovos.skills.install` | * → core | Install skill packages via pip |
-| `ovos.skills.install.complete` | core → * | Install succeeded; `SkillManager` runs a discovery pass on this report |
-| `ovos.skills.install.failed` | core → * | Install failed: `{error, detail}`, `detail` being the tail of the installer's output |
-| `ovos.skills.uninstall` | * → core | Uninstall skill packages |
-| `ovos.skills.uninstall.complete` | core → * | Uninstall succeeded; `SkillManager` unloads the skills that are no longer discoverable |
-| `ovos.skills.uninstall.failed` | core → * | Uninstall failed: `{error, detail}` |
-| `ovos.pip.install` | * → core | Install arbitrary pip packages |
-| `ovos.pip.install.complete` | core → * | Install succeeded; `SkillManager` runs a discovery pass on this report |
-| `ovos.pip.install.failed` | core → * | Install failed: `{error, detail}` |
-| `ovos.pip.uninstall` | * → core | Uninstall arbitrary pip packages |
-| `ovos.pip.uninstall.complete` | core → * | Uninstall succeeded; `SkillManager` unloads the skills that are no longer discoverable |
-| `ovos.pip.uninstall.failed` | core → * | Uninstall failed: `{error, detail}` |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `ovos.stop.ping` | out | Ask which skills can stop |
+| `<skill_id>.stop.ping` | out | The same, to one skill |
+| `ovos.stop.pong` | in | `skill_id`, `can_handle` |
+| `ovos.audio.stop` | out | Stop the speech before a targeted stop |
+| `<skill_id>:stop` | out | Targeted stop |
+| `<skill_id>.stop.response` | in | The result of the stop |
+| `mycroft.skills.abort_question` | out | End a `get_response` call of the stopped skill |
+| `ovos.skills.converse.force_timeout` | out | End converse of the stopped skill |
+| `<pipeline_id>:global_stop` | out, in | Global stop, handled by the stop plugin |
+| `ovos.stop` | out | Stop everything |
+| `stop:global` | out, in | Older global stop topic |
+| `stop:skill` | out, in | Older targeted stop topic |
+| `mycroft.stop` | out | Older stop broadcast |
+| `<skill_id>.stop` | out | Older stop of one skill |
+| `stop.openvoiceos.activate` | out | Older activation of the stop skill |
 
-## Connectivity / Network
+## Skill manager
 
-| Event | Direction | Description |
-|---|---|---|
-| `mycroft.network.connected` | PHAL → * | Local network is available |
-| `mycroft.internet.connected` | PHAL → * | Internet is reachable |
-| `mycroft.network.disconnected` | PHAL → * | Network lost |
-| `mycroft.internet.disconnected` | PHAL → * | Internet lost |
-| `mycroft.gui.available` | GUI → * | GUI client connected |
-| `mycroft.gui.unavailable` | GUI → * | GUI client disconnected |
-| `ovos.PHAL.internet_check` | core → PHAL | Query current network/internet status |
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `skillmanager.list` | in | Ask for the loaded skills |
+| `mycroft.skills.list` | out | The answer |
+| `skillmanager.deactivate` | in | Shut down a skill |
+| `skillmanager.deactivate.response` | out | The answer |
+| `skillmanager.keep` | in | Shut down all skills but one |
+| `skillmanager.activate` | in | Load a deactivated skill |
+| `skillmanager.activate.response` | out | The answer |
+| `skillmanager.rescan` | in | Scan for skills |
+| `skillmanager.rescan.response` | out | `loaded` |
+| `mycroft.skill.loaded` | out | A skill loaded |
+| `mycroft.skills.train` | out | Train the intent engines |
+| `mycroft.skills.initialized` | out | The first load ended |
+| `mycroft.skills.error` | out | `internet_loaded`, `network_loaded` |
+| `ovos.skills.settings_changed` | out | `skill_id` |
+| `ovos.PHAL.internet_check` | out | Ask for the network state |
+| `mycroft.network.connected` | in, out | The network is up |
+| `mycroft.internet.connected` | in, out | The internet is up |
+| `mycroft.gui.available` | in | A GUI is connected |
+| `mycroft.network.disconnected` | in | The network is down |
+| `mycroft.internet.disconnected` | in | The internet is down |
+| `mycroft.gui.unavailable` | in | No GUI is connected |
 
-## Audio
+The connectivity messages apply only with `skills.use_deferred_loading`.
 
-| Event | Direction | Description |
-|---|---|---|
-| `mycroft.audio.play_sound` | core → audio | Play a sound file by URI |
+## Installer
 
-## Skill Activation (per-skill)
-
-| Event | Direction | Description |
-|---|---|---|
-| `{skill_id}.activate` | core → skill | Skill has been activated in the session |
-
----
-
-## Cross-References
-
-### Message format
-All events use the OVOS `Message` format. See **`ovos-bus-client`** for the full `Message` API: fields, routing methods (`reply`, `forward`, `response`), and `dig_for_message`:
-→ [`ovos-bus-client/docs/message.md`](https://github.com/OpenVoiceOS/ovos-bus-client)
-
-### Session serialisation
-Every reply message carries the current `Session` serialised under `context.session`. Skills and pipeline plugins can read/modify the session from the message context. See:
-→ [`ovos-bus-client/docs/session.md`](https://github.com/OpenVoiceOS/ovos-bus-client/blob/dev/docs/session.md)
-
-### `recognizer_loop:utterance`: upstream source
-This event is produced by **`ovos-dinkum-listener`** at the end of the STT pipeline. Its `data` contains `utterances` (list) and its `context` carries `stt_lang`, `session`, and any listener-level transformer additions. See:
-→ [`ovos-dinkum-listener/docs/voice-loop.md`](https://github.com/OpenVoiceOS/ovos-dinkum-listener/blob/dev/docs/voice-loop.md)
-
-### `mycroft.audio.play_sound`: downstream consumer
-Consumed by **`ovos-audio`**. The `uri` field can be a file path or URL. See:
-→ [`ovos-audio/docs/audio-service.md`](https://github.com/OpenVoiceOS/ovos-audio/blob/dev/docs/audio-service.md)
-
-### Connectivity events: upstream source
-`mycroft.network.connected`, `mycroft.internet.connected`, etc. are produced by the connectivity PHAL plugin. The `ovos.PHAL.internet_check` request/response pattern is described in:
-→ [`ovos-PHAL/docs/index.md`](https://github.com/OpenVoiceOS/ovos-PHAL)
-
-### GUI events
-GUI-related bus events (`mycroft.gui.available`, `mycroft.gui.unavailable`, `gui.page.show`, etc.) are documented in the GUI service:
-→ [`ovos-gui/docs/bus-protocol.md`](https://github.com/OpenVoiceOS/ovos-gui)
-
-### Skill-side events
-Skills emit and handle many additional events not listed here (intent handlers, `get_response`, OCP media, etc.). See:
-→ [`ovos-workshop/docs/decorators.md`](https://github.com/OpenVoiceOS/ovos-workshop/blob/dev/docs/decorators.md)
-→ [`ovos-workshop/docs/ovos-skill.md`](https://github.com/OpenVoiceOS/ovos-workshop/blob/dev/docs/ovos-skill.md)
+| Message | Way | Meaning |
+| :--- | :--- | :--- |
+| `ovos.skills.install` | in | Install a skill |
+| `ovos.skills.install.complete` | out, in | Success |
+| `ovos.skills.install.failed` | out | Failure |
+| `ovos.skills.uninstall` | in | Uninstall a skill |
+| `ovos.skills.uninstall.complete` | out, in | Success |
+| `ovos.skills.uninstall.failed` | out | Failure |
+| `ovos.pip.install` | in | Install packages |
+| `ovos.pip.install.complete` | out, in | Success |
+| `ovos.pip.install.failed` | out | Failure |
+| `ovos.pip.uninstall` | in | Uninstall packages |
+| `ovos.pip.uninstall.complete` | out, in | Success |
+| `ovos.pip.uninstall.failed` | out | Failure |
 
 ---
 [← Skill installer](skill-installer.md) · [Home](index.md) · [Next →](performance-metrics.md)
