@@ -7,7 +7,7 @@ verify: grep -oE '`(skills|intents)\.[a-z_.]+`' docs/prerelease-quirks.md | tr -
 see: index.md
 -->
 
-The other pages describe the prereleases. This page lists what the stable release `ovos-core` 2.1.1 does differently. Read it before you use the stable release. `CHANGELOG.md` lists each change by version.
+The other pages describe the prereleases. This page lists the main differences of the stable release `ovos-core` 2.1.1. Read it before you use the stable release. `CHANGELOG.md` lists each change by version.
 
 | Topic | `ovos-core` 2.1.1 |
 | :--- | :--- |
@@ -31,6 +31,12 @@ The other pages describe the prereleases. This page lists what the stable releas
 | Typed slots | No stage |
 | Transformer order | The plugin with the highest `priority` runs first. There is no `order` list. |
 | Upgrade on install | None. There is no `skills.installer.upgrade`. |
+| Installer address | The installer ignores `service_name` and handles each `ovos.pip.*` request. |
+| Install from GitHub | The service tests only that the `url` starts with `https://github.com/`. It does not ask the GitHub API. |
+| Converse | Sends only `<skill_id>.converse.ping`. There is no `ovos.converse.ping` and no `ovos.converse.active.list`. |
+| Cancelled utterance | The other transformers of the stage still run. |
+| Training after a load | The skill manager waits up to 60 seconds for `mycroft.skills.trained`. |
+| Rejected matches | The service ignores a match only for the skill and intent blacklists of the session. There is no check of required slots or context gates. |
 | Metrics | None |
 | Data upload | No `pipeline` and `core_version` fields |
 
