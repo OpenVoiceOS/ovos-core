@@ -42,4 +42,4 @@ Other workflows check the locale files, the docs, the types, the licenses, the p
 - A test that replaces a function with a mock gives it only a value that the real function can return.
 
 ---
-[← Performance metrics](performance-metrics.md) · [Home](index.md) · [Next →](prerelease-quirks.md)
+[← Performance metrics](performance-metrics.md) · [Home](index.md)

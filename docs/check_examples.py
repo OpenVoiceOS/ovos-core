@@ -41,7 +41,6 @@ NOT_COMPARED = (
     "transformers.md: the entry point groups, and the section of the utterance, metadata and intent stages "
     "(ovos-plugin-manager)",
     "configuration.md: the OVOS_METRICS_* defaults (ovos-utils)",
-    "prerelease-quirks.md: the ovos-core 2.1.1 table (git tag 2.1.1)",
     "architecture.md: the component and process status tables",
     "converse-fallback.md: the stop matcher table",
     "skill-manager.md: the requirement table",

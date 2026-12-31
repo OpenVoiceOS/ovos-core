@@ -44,7 +44,6 @@ ovos-core
 | [bus-events.md](bus-events.md) | The messages that the service sends and handles |
 | [performance-metrics.md](performance-metrics.md) | How to turn on the latency histograms |
 | [testing.md](testing.md) | How to run the unit and end-to-end tests |
-| [prerelease-quirks.md](prerelease-quirks.md) | What the stable release 2.1.1 does differently |
 
 ## Related packages
 
