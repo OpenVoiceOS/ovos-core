@@ -102,6 +102,30 @@ class TestStopServiceRealLocale(unittest.TestCase):
             svc._locale.voc_match("hvordan blir været i dag", "stop", "nb-NO", exact=True))
 
 
+
+class TestStopServiceNbNoFuzzyStop(unittest.TestCase):
+    """A bare one-word "slutt" in ``nb-no/stop.voc`` scored exactly 0.5
+    against questions such as "hva betyr slutt" in ``match_low`` and
+    reached a global stop with no active skill. "slutt" is now only in
+    multi-word entries ("slutt med det"), which keeps a standalone
+    "slutt" above ``min_conf`` while the question no longer matches."""
+
+    @staticmethod
+    def _low(svc, utterance):
+        from ovos_bus_client.message import Message
+        msg = Message("recognizer_loop:utterance",
+                      {"utterances": [utterance], "lang": "nb-NO"})
+        return svc.match_low([utterance], "nb-NO", msg)
+
+    def test_question_containing_slutt_is_not_a_stop(self):
+        svc = _make_real_service()
+        self.assertIsNone(self._low(svc, "hva betyr slutt"))
+        self.assertIsNone(self._low(svc, "er filmen slutt"))
+
+    def test_standalone_slutt_still_stops(self):
+        svc = _make_real_service()
+        self.assertIsNotNone(self._low(svc, "slutt"))
+
 class TestStopServiceBareEuFallsBackToRegional(unittest.TestCase):
     """``locale/eu`` carried no ``.voc`` file, so a bare ``eu`` request
     matched zero stop words. OVOS-INTENT-2 §2.2 falls a requested tag
