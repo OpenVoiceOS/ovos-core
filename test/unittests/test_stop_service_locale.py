@@ -67,6 +67,16 @@ class TestStopServiceRealLocale(unittest.TestCase):
         # ovos_core/intent_services/locale/pt-pt/stop.voc: "(pára|pare)"
         self.assertTrue(svc._locale.voc_match("pára", "stop", "pt-PT", exact=True))
 
+    def test_stop_matches_sv_se(self):
+        svc = _make_real_service()
+        # ovos_core/intent_services/locale/sv-se/stop.voc: "stoppa det"
+        self.assertTrue(svc._locale.voc_match("stoppa det", "stop", "sv-SE", exact=True))
+
+    def test_global_stop_matches_sv_se(self):
+        svc = _make_real_service()
+        # ovos_core/intent_services/locale/sv-se/global_stop.voc: "stoppa allt"
+        self.assertTrue(svc._locale.voc_match("stoppa allt", "global_stop", "sv-SE", exact=True))
+
     # -- negative matches: an ordinary utterance that is not a stop word
     #    must NOT match. A matcher that returns true unconditionally (as a
     #    MagicMock does) would fail every one of these. --
@@ -85,6 +95,11 @@ class TestStopServiceRealLocale(unittest.TestCase):
         svc = _make_real_service()
         self.assertFalse(
             svc._locale.voc_match("como esta o tempo hoje", "stop", "pt-PT", exact=True))
+
+    def test_non_stop_utterance_does_not_match_sv_se(self):
+        svc = _make_real_service()
+        self.assertFalse(
+            svc._locale.voc_match("hur blir vädret i dag", "stop", "sv-SE", exact=True))
 
 
 class TestStopServiceBareEuFallsBackToRegional(unittest.TestCase):
