@@ -67,6 +67,16 @@ class TestStopServiceRealLocale(unittest.TestCase):
         # ovos_core/intent_services/locale/pt-pt/stop.voc: "(pára|pare)"
         self.assertTrue(svc._locale.voc_match("pára", "stop", "pt-PT", exact=True))
 
+    def test_stop_matches_nb_no(self):
+        svc = _make_real_service()
+        # ovos_core/intent_services/locale/nb-no/stop.voc: "stopp det"
+        self.assertTrue(svc._locale.voc_match("stopp det", "stop", "nb-NO", exact=True))
+
+    def test_global_stop_matches_nb_no(self):
+        svc = _make_real_service()
+        # ovos_core/intent_services/locale/nb-no/global_stop.voc: "stopp alt"
+        self.assertTrue(svc._locale.voc_match("stopp alt", "global_stop", "nb-NO", exact=True))
+
     # -- negative matches: an ordinary utterance that is not a stop word
     #    must NOT match. A matcher that returns true unconditionally (as a
     #    MagicMock does) would fail every one of these. --
@@ -86,6 +96,35 @@ class TestStopServiceRealLocale(unittest.TestCase):
         self.assertFalse(
             svc._locale.voc_match("como esta o tempo hoje", "stop", "pt-PT", exact=True))
 
+    def test_non_stop_utterance_does_not_match_nb_no(self):
+        svc = _make_real_service()
+        self.assertFalse(
+            svc._locale.voc_match("hvordan blir været i dag", "stop", "nb-NO", exact=True))
+
+
+
+class TestStopServiceNbNoFuzzyStop(unittest.TestCase):
+    """A bare one-word "slutt" in ``nb-no/stop.voc`` scored exactly 0.5
+    against questions such as "hva betyr slutt" in ``match_low`` and
+    reached a global stop with no active skill. "slutt" is now only in
+    multi-word entries ("slutt med det"), which keeps a standalone
+    "slutt" above ``min_conf`` while the question no longer matches."""
+
+    @staticmethod
+    def _low(svc, utterance):
+        from ovos_bus_client.message import Message
+        msg = Message("recognizer_loop:utterance",
+                      {"utterances": [utterance], "lang": "nb-NO"})
+        return svc.match_low([utterance], "nb-NO", msg)
+
+    def test_question_containing_slutt_is_not_a_stop(self):
+        svc = _make_real_service()
+        self.assertIsNone(self._low(svc, "hva betyr slutt"))
+        self.assertIsNone(self._low(svc, "er filmen slutt"))
+
+    def test_standalone_slutt_still_stops(self):
+        svc = _make_real_service()
+        self.assertIsNotNone(self._low(svc, "slutt"))
 
 class TestStopServiceBareEuFallsBackToRegional(unittest.TestCase):
     """``locale/eu`` carried no ``.voc`` file, so a bare ``eu`` request
