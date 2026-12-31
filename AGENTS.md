@@ -44,4 +44,3 @@ python3 docs/check_examples.py     # the tables in docs/ against the code
 - All tests are in `test/`. Do not make a `tests/` directory.
 - A change to the stage order or to the confidence thresholds of the pipeline changes which skill wins for every skill. Treat it as a change to the public API.
 - A change in behaviour updates the page in `docs/` that describes it, in the same PR.
-- When the behaviour differs from the last stable release, the PR also updates `docs/prerelease-quirks.md`.

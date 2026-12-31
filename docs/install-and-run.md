@@ -18,7 +18,7 @@ uv pip install --prerelease=allow "ovos-core[plugins,skills-essential]" ovos-mes
 .venv/bin/ovos-core
 ```
 
-`--prerelease=allow` is necessary because the stable release does not have much of the behavior that these pages describe. See [prerelease-quirks.md](prerelease-quirks.md).
+`--prerelease=allow` is necessary because the stable release does not have much of the behavior that these pages describe.
 
 ## Steps
 

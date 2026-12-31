@@ -21,7 +21,7 @@ To install a full assistant, with audio, listener and GUI, use the [ovos-install
 uv pip install --prerelease=allow "ovos-core[plugins,skills-essential]" ovos-messagebus
 ```
 
-`--prerelease=allow` is necessary because the stable release 2.1.1 does not have much of the behavior that these pages describe. See [the differences from 2.1.1](docs/prerelease-quirks.md).
+`--prerelease=allow` is necessary because the stable release 2.1.1 does not have much of the behavior that these pages describe.
 
 ## Start
 
