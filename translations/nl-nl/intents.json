@@ -23,8 +23,7 @@
     "(kun|kan) je nu stoppen",
     "Beëindig de huidige actie",
     "Maak er een einde aan",
-    "Ga niet verder",
-    "Beëindig the current action"
+    "Ga niet verder"
   ],
   "global_stop.intent": [
     "stop alles",

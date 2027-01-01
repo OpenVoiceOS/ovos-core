@@ -102,5 +102,17 @@ class TestStopServiceBareEuFallsBackToRegional(unittest.TestCase):
         self.assertEqual(len(svc._locale.voc_list("global_stop", "eu")), 27)
 
 
+class TestStopServiceKabyle(unittest.TestCase):
+    """The locale holds both ``kab`` and ``kab-DZ``. A request reads one
+    folder only, so each folder needs its own ``stop.voc``."""
+
+    def test_both_tags_match_stop(self):
+        svc = _make_real_service()
+        for lang in ("kab", "kab-DZ"):
+            with self.subTest(lang):
+                self.assertTrue(svc._locale.voc_match("Ḥbes", "stop", lang, exact=True))
+                self.assertFalse(svc._locale.voc_match("azul", "stop", lang, exact=True))
+
+
 if __name__ == '__main__':
     unittest.main()
